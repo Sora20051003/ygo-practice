@@ -68,7 +68,16 @@ function autoActions(inst) {
   if (!p || !inst.ref) return [];
   // 自分が選ぶ番の行動選択だけ（相手の番・記録の再生中の相手の選択では、自分のカードを光らせない）
   if ((p.type === MSG.SELECT_IDLECMD || p.type === MSG.SELECT_BATTLECMD) && (p.player !== d.me || d.turnPlayer !== d.me)) return [];
+  // 光らせる・ボタンを出すのは、自分がコントロールしているカードだけ
+  if (inst.ref.con !== d.me) return [];
   const { con, loc, seq } = inst.ref;
+  // チェーンの確認で止まっているとき（チェーン確認「オン」でのフェイズの変わり目・相手の発動など）：
+  // そのとき発動できる自分のカードを光らせ、カードを押しても発動できるようにする
+  if (p.type === MSG.SELECT_CHAIN) {
+    if (p.player !== d.me) return [];
+    return uniqLabels(p.selects.map((c, index) => ({ c, index })).filter(({ c, index }) => c.controller === con && c.location === loc && c.sequence === seq && !isToolCode(c.code) && !(Auto.useless && Auto.useless.has(index)))
+      .map(({ c, index }) => ({ label: '効果を発動', title: descText(c.description), kind: 'y', res: { type: RES.SELECT_CHAIN, index }, chain: true })));
+  }
   const same = c => c.controller === con && c.location === loc && c.sequence === seq;
   const out = [];
   const add = (list, label, action, kind) => list.forEach((c, index) => {
@@ -1274,6 +1283,7 @@ function autoRowButtons(inst, onDone) {
 
 // 操作ボタンを押したとき。「召喚する」は表示形式（攻撃表示／セット）を聞いてから進める
 function runAction(a) {
+  if (a.chain) closePromptModal();   // チェーンの確認の窓を開いたまま、盤面のカードから発動したとき
   if (!a.choose) { autoRespond(a.res); return; }
 
   promptModal(el('div', { class: 'stack' }, el('p', { class: 'ap-question', text: a.question || '表示形式を選んでください' })), [
@@ -1287,33 +1297,14 @@ function findUseless(d) {
   Auto.useless = new Set();
   Auto.noEffect = new Set();
   const p = d.pending;
+  // チェーンの確認：止まるかどうかを決めたときにエンジンが調べた結果（発動しても何も起きない永続魔法・永続罠）
+  if (p && p.type === MSG.SELECT_CHAIN && p.player === d.me) { Auto.useless = d.chainUseless || new Set(); return; }
   if (!p || p.type !== MSG.SELECT_IDLECMD || p.player !== d.me || !p.activates.length) return;
-  let field = null;
-  p.activates.forEach((a, i) => {
-    const c = DB.byId.get(a.code);
-    if (!c) return;
-    // 場に表側で置いてある魔法・罠（フィールド魔法など）の起動効果：エンジンが「発動できる」と言っても、
-    // 試しに発動して何も起きない（サーチ・特殊召喚・選択なども無い）なら、光らせず、ボタンも出さない
-    if (a.location & (LOC.SZONE | LOC.FZONE) && (has(c, T.SPELL) || has(c, T.TRAP))) {
-      field = field || d.query()[d.me];
-      const s = field.s[a.location === LOC.FZONE ? 5 : a.sequence];
-      if (s && s.position & 5) { if (!d.probeActivate(i)) Auto.noEffect.add(i); return; }
-    }
-    // フィールド魔法は効果が使えなくても発動できる（いつでも発動してよい）ので調べない
-    const lasting = (has(c, T.SPELL) && has(c, T.CONTINUOUS)) || (has(c, T.TRAP) && has(c, T.CONTINUOUS));
-    if (!lasting) return;   // 通常・速攻魔法、通常・カウンター罠は、発動できるかどうかをエンジンが効果の条件まで見て決めている
-    // カード自体の発動か（手札、または裏側でセットされている）
-    if (a.location !== LOC.HAND) {
-      if (!(a.location & (LOC.SZONE | LOC.FZONE))) return;
-      field = field || d.query()[d.me];
-      const s = field.s[a.location === LOC.FZONE ? 5 : a.sequence];
-      if (!s || s.position & 5) return;   // 表側のカードの効果はエンジンが条件を見ている
-    }
-    // 「発動できる」効果や発動時の処理が無いカード（ずっと効果が続くだけのカード）は、発動に意味があるので止めない
-    const text = c.jaText || '';
-    if (!/発動できる|発動時の効果処理|発動時に/.test(text)) return;
-    if (!d.probeActivate(i)) Auto.useless.add(i);
-  });
+  // 場に表側で置いてある魔法・罠（フィールド魔法など）の起動効果：エンジンが「発動できる」と言っても、
+  // 試しに発動して何も起きない（サーチ・特殊召喚・選択なども無い）なら、光らせない（ボタンは出す）
+  Auto.noEffect = noEffectActivations(d, p.activates);
+  // 永続魔法・永続罠のカード自体の発動で、今は何も起きないもの（フィールド魔法は、いつでも発動してよいので調べない）
+  Auto.useless = uselessCardActivations(d, p.activates, 'idle');
 }
 
 // ---------- このターン使った効果のチェック ----------
@@ -1558,4 +1549,68 @@ function oppAutoExtra(deck) {
     for (const id of [...new Set(mine)].slice(0, 5)) if (room() && DB.byId.has(id) && !extra.includes(id)) extra.push(id);
   }
   return deck;
+}
+
+// ---------- どっちが考えているか（マスターデュエル風） ----------
+// 今選ぶ番の側の表示（自分＝下の「自分 LP」、相手＝上の相手の欄）を光らせ、「あなたの番」「考え中…」を出す。
+// エンジンが処理しているだけの短い間は、どちらも光らせない
+const Think = { side: null, since: 0, timer: null };
+const THINK_FLASH_MS = 800;
+
+// 'me'（自分が選ぶ）/ 'opp'（相手が考えている）/ null（処理中・始まっていない・終わった）
+function thinkingSide() {
+  const d = Auto.duel;
+  if (!d || d.ended || !autoActive() || !Board.S || !Board.S.auto) return null;
+  if (d.drawWait) return 'me';
+  if (d.cpuWait || d.remoteAsk) return 'opp';
+  const p = d.pending;
+  if (!p) return null;
+  return p.player === d.me ? 'me' : 'opp';
+}
+// 自分が何を選ぶ番か（短い説明）
+function thinkingLabel(d) {
+  const p = d.pending;
+  if (d.drawWait) return 'タップしてドロー';
+  if (!p) return '';
+  if (p.type === MSG.SELECT_IDLECMD) return '行動を選んでください';
+  if (p.type === MSG.SELECT_BATTLECMD) return '攻撃・効果を選んでください';
+  if (p.type === MSG.SELECT_CHAIN) return d.chain.length ? 'チェーンしますか？' : '効果を発動しますか？';
+  return promptTitle(p);
+}
+
+function renderThinking() {
+  const view = $('#view-board');
+  if (!view) return;
+  const side = thinkingSide();
+  const changed = side !== Think.side;
+  if (changed) { Think.side = side; Think.since = Date.now(); }
+  view.classList.toggle('think-me', side === 'me');
+  view.classList.toggle('think-opp', side === 'opp');
+  for (const n of $$('.think-badge')) n.remove();
+  const oppBar = $('#opp-bar'), myLp = $('#my-lp');
+  let plate = null;
+  if (side === 'opp' && oppBar && !oppBar.hidden) {
+    const secs = Math.floor((Date.now() - Think.since) / 1000);
+    oppBar.append(el('span', { class: 'think-badge opp' }, el('i', { class: 'think-spin', 'aria-hidden': 'true' }),
+      el('span', { class: 'think-text', text: Auto.net && secs >= 1 ? `考え中… ${secs}秒` : '考え中…' })));
+    plate = oppBar;
+  } else if (side === 'me' && myLp && !myLp.hidden) {
+    myLp.after(el('span', { class: 'think-badge me' }, el('b', { text: 'あなたの番' }), el('small', { text: thinkingLabel(Auto.duel) })));
+    plate = myLp;
+  }
+  // 選ぶ側が入れ替わったときだけ、一度軽く光らせて気づけるようにする
+  if (changed && plate) {
+    plate.classList.remove('think-flash');
+    void plate.offsetWidth;   // アニメーションをはじめからやり直す
+    plate.classList.add('think-flash');
+    setTimeout(() => plate.classList.remove('think-flash'), THINK_FLASH_MS);
+  }
+  // 対戦で相手が考えている間は、秒数を1秒ごとに進める
+  if (side === 'opp' && Auto.net) {
+    if (!Think.timer) Think.timer = setInterval(() => {
+      const t = $('#opp-bar .think-text');
+      if (!t || Think.side !== 'opp') return;
+      t.textContent = `考え中… ${Math.floor((Date.now() - Think.since) / 1000)}秒`;
+    }, 1000);
+  } else if (Think.timer) { clearInterval(Think.timer); Think.timer = null; }
 }

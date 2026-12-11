@@ -21,17 +21,17 @@ function stashCurrentSlot() {
   store.set('ygo.slot.' + s.cur, {
     board: store.get('ygo.board', null),
     auto: store.get('ygo.autoBoard', null),
-    mode: store.get('ygo.boardMode', 'manual'),
+    mode: 'auto',
     deckId: $('#b-deck') ? $('#b-deck').value : null,
   });
   if (typeof Rec !== 'undefined') Slots.rec.set(s.cur, Rec.manual);
 }
 // ページの盤面を戻して開く
 function openSlot(id) {
-  const data = store.get('ygo.slot.' + id, null) || { board: null, auto: null, mode: store.get('ygo.boardMode', 'manual'), deckId: null };
+  const data = store.get('ygo.slot.' + id, null) || { board: null, auto: null, mode: 'auto', deckId: null };
   store.set('ygo.board', data.board);
   store.set('ygo.autoBoard', data.auto);
-  store.set('ygo.boardMode', data.mode || 'manual');
+  store.set('ygo.boardMode', 'auto');   // 手動モードはなくした
   // 動いているもの（選択の窓・CPU の手番など）を止めて、盤面を作り直す
   closeAllModals();
   if (typeof closePromptModal === 'function') closePromptModal();
@@ -61,7 +61,7 @@ function addSlot() {
   while (s.list.some(x => x.name === '盤面' + n)) n++;
   const id = 's' + Date.now().toString(36);
   // 新しいページは、今のページと同じモード・デッキで、まだ始めていない状態
-  store.set('ygo.slot.' + id, { board: null, auto: null, mode: store.get('ygo.boardMode', 'manual'), deckId: $('#b-deck') ? $('#b-deck').value : null });
+  store.set('ygo.slot.' + id, { board: null, auto: null, mode: 'auto', deckId: $('#b-deck') ? $('#b-deck').value : null });
   s.list.push({ id, name: '盤面' + n });
   saveSlotsState(s);
   switchSlot(id);

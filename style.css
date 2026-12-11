@@ -1893,3 +1893,56 @@ details.multi.has-ex > summary { color: var(--danger); }
 .inq .inq-body { min-height: 120px; resize: vertical; }
 .inq-check { gap: 6px; font-size: 13px; }
 .inq-state { max-height: 200px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-all; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 0; }
+
+/* ---------- 大会（js/tourney-ui.js） ---------- */
+.tourney h2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tourney-status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.tourney-mine { flex-wrap: wrap; }
+.tourney-entries { margin: 0; padding-left: 1.6em; display: flex; flex-direction: column; gap: 4px; }
+.tourney-entries li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tourney-entries li > span:first-child { flex: 1 1 auto; }
+.tourney-move { gap: 2px; }
+.tourney-champ { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); border: 1px solid var(--accent); font-size: 18px; }
+.tourney-next { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--accent); background: var(--panel-2); }
+.tourney-next-row { gap: 8px; flex-wrap: wrap; }
+.tourney-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.tourney-table th, .tourney-table td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.tourney-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tourney-table tr.me td { background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
+.tourney-round { display: flex; flex-direction: column; gap: 4px; }
+.tourney-game { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 6px 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); font-size: 14px; }
+.tourney-game > span:first-child { flex: 1 1 200px; }
+.tourney-owner { gap: 4px; flex-wrap: wrap; }
+.tourney-fix summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.tourney-bracket { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 8px; align-items: stretch; }
+.tourney-col { display: flex; flex-direction: column; justify-content: space-around; gap: 10px; min-width: 170px; flex: none; }
+.tourney-col-head { font-size: 13px; color: var(--muted); text-align: center; }
+.tourney-match { border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); overflow: hidden; font-size: 14px; }
+.tourney-match.mine { border-color: var(--accent); }
+.tourney-match .tm-side { display: flex; justify-content: space-between; gap: 8px; padding: 5px 9px; }
+.tourney-match .tm-side + .tm-side { border-top: 1px solid var(--line); }
+.tourney-match .tm-side.win { font-weight: 700; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.tourney-match .tourney-owner, .tourney-match .tourney-fix { padding: 4px 6px; border-top: 1px dashed var(--line); }
+.tourney-room-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); font-size: 14px; }
+.tourney > .btn, .tourney .row > .btn, .tourney-next-row .btn { align-self: flex-start; flex: none; width: auto; }
+.tourney .row { align-items: center; flex-wrap: wrap; gap: 8px; }
+.tourney-table th.num { text-align: right; }
+
+/* ---------- どっちが考えているか（js/autoplay.js renderThinking・マスターデュエル風） ---------- */
+/* 選ぶ番の側の表示を光らせる。自分＝青（下の「自分 LP」）、相手＝赤（上の相手の欄） */
+#view-board.think-me #my-lp { box-shadow: 0 0 0 2px #3fb6ff, 0 0 14px 2px rgba(63, 182, 255, .65); animation: think-me 1.6s ease-in-out infinite; }
+#view-board.think-opp #opp-bar { box-shadow: 0 0 0 2px #ff5a5a, 0 0 16px 2px rgba(255, 90, 90, .55); animation: think-opp 1.6s ease-in-out infinite; }
+@keyframes think-me { 50% { box-shadow: 0 0 0 2px #3fb6ff, 0 0 22px 6px rgba(63, 182, 255, .85); } }
+@keyframes think-opp { 50% { box-shadow: 0 0 0 2px #ff5a5a, 0 0 24px 6px rgba(255, 90, 90, .8); } }
+.think-flash { animation: think-flash .8s ease-out !important; }
+@keyframes think-flash { 0% { filter: brightness(1.9); transform: scale(1.05); } 100% { filter: none; transform: none; } }
+.think-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.think-badge.opp { color: #ff8a8a; margin-left: 8px; }
+.think-badge.me { color: #7fd0ff; margin-left: 6px; flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.2; }
+.think-badge.me b { font-size: 13px; }
+.think-badge.me small { font-size: 11px; font-weight: 500; color: var(--muted); max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+.think-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255, 138, 138, .3); border-top-color: #ff8a8a; animation: think-spin .8s linear infinite; }
+@keyframes think-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  #view-board.think-me #my-lp, #view-board.think-opp #opp-bar, .think-flash, .think-spin { animation: none !important; }
+}

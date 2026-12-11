@@ -465,27 +465,35 @@ class AutoDuel {
     return a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   }
 
-  probeActivate(index) {
-    const t = new AutoDuel({ main: this.main, extra: this.extra, handIds: this.handIds, handSize: this.handSize, seed: this.seed, opp: this.opp, chainMode: 'off', autoTrigger: true, net: this.net, tools: this.tools, rule: this.rule, speed: this.speed, errata: this.errata, sv: this.sv });
+  // kind：'idle'＝メインフェイズの行動の選択の activates[index]。'chain'＝チェーンの確認（SELECT_CHAIN）の selects[index]
+  probeActivate(index, kind = 'idle') {
+    const chainKind = kind === 'chain';
+    const t = new this.constructor({ main: this.main, extra: this.extra, handIds: this.handIds, handSize: this.handSize, seed: this.seed, opp: this.opp, chainMode: chainKind ? 'always' : 'off', autoTrigger: true, net: this.net, tools: this.tools, rule: this.rule, speed: this.speed, errata: this.errata, sv: this.sv });
     try {
+      t.noUselessCheck = true;   // 複製の中では、この確認をもう一度しない
       t.create();
       t.run(this.history());
       const p = t.pending;
-      if (!p || p.type !== MSG.SELECT_IDLECMD || !p.activates[index]) return true;   // うまく試せないときは止めない
-      const code = p.activates[index].code;
+      const list = !p ? null : chainKind ? (p.type === MSG.SELECT_CHAIN ? p.selects : null) : (p.type === MSG.SELECT_IDLECMD ? p.activates : null);
+      if (!list || !list[index]) return true;   // うまく試せないときは止めない
+      const code = list[index].code;
       const stats = () => { const q = t.query(); return [0, 1].map(pl => q[pl].m.map(c => (c && c.code ? `${c.code}:${c.attack}:${c.defense}:${c.level}` : '-')).join(',')).join('|'); };
       const before = stats();
-      t.probing = code; t.probeHits = 0; t.events = [];
-      t.respond({ type: RES.SELECT_IDLECMD, action: IDLE.ACTIVATE, index }, false, true);
+      t.probing = code; t.probeHits = 0; t.events = []; t.probeChain = chainKind;
+      t.respond(chainKind ? { type: RES.SELECT_CHAIN, index } : { type: RES.SELECT_IDLECMD, action: IDLE.ACTIVATE, index }, false, true);
       t.run();
       // ほかのカードが動いた（サーチ・特殊召喚など）／LPが変わった
       if (t.events.some(e => (e.t === 'move' && e.code !== code) || (e.t === 'chain' && e.code !== code) || e.t === 'summon')) return true;
       if (t.probeHits > 0) return true;
       if (t.lp[0] !== this.lp[0] || t.lp[1] !== this.lp[1]) return true;
       if (stats() !== before) return true;   // 攻撃力などが変わった（ずっと続く効果が働いた）
+      if (chainKind) return false;   // チェーンの確認では、発動したときに起きることだけを見る（あとで使える効果は、メインフェイズで発動すればよい）
       // 発動したあと、そのカードの効果がすぐ使える
       const q = t.pending;
-      if (q && q.type === MSG.SELECT_IDLECMD && q.activates.some(a => a.code === code)) return true;
+      // （同じ名前のカードがほかにもあるときは、前から発動できたものは数えない）
+      const key = a => `${a.code}@${a.location}:${a.sequence}:${a.description}`;
+      const had = new Set(list.filter((_, j) => j !== index).map(key));
+      if (q && q.type === MSG.SELECT_IDLECMD && q.activates.some(a => a.code === code && !had.has(key(a)))) return true;
       // 発動したあと、できることが増えた（「このターン、もう1度召喚できる」など）
       const n = (x, k) => (x && x[k] ? x[k].length : 0);
       if (q && q.type === MSG.SELECT_IDLECMD && ['summons', 'special_summons', 'monster_sets', 'spell_sets'].some(k => n(q, k) > n(p, k))) return true;
@@ -581,6 +589,8 @@ class AutoDuel {
       if (replay && replay.length) { const r = replay.shift(); this.replaying = true; try { this.respond(r.res, !r.user, true); } finally { this.replaying = false; } continue; }
       // 記録の再生：記録した返答が終わったら、そこで止める（CPU や自動の返答で先へ進めない）
       if (this.replayOnly) { this.pending = ask; return; }
+      // チェーンの確認での試し発動：チェーンの解決が終わったら、そこで止める（その先のフェイズ・ターンの出来事を混ぜない）
+      if (this.probeDone) { this.pending = ask; return; }
       // 試し発動中（probeActivate）：自分の選択は自動で答え、意味のある選択が出たかを数える
       if (this.probing && ask.player === this.me && ask.type !== MSG.SELECT_IDLECMD && ask.type !== MSG.SELECT_BATTLECMD) {
         if (probeMeaningful(ask, this.probing)) this.probeHits++;
@@ -694,7 +704,7 @@ class AutoDuel {
       }
       case MSG.CHAIN_SOLVING: this.solving = m.chain_size; break;   // チェーンの解決中（何番目を解決しているか）
       case MSG.CHAIN_SOLVED: this.chain.pop(); break;
-      case MSG.CHAIN_END: this.chain = []; this.solving = 0; this.summonWin = false; break;   // チェーンの解決後は「召喚・特殊召喚に成功した時」の場面ではない
+      case MSG.CHAIN_END: this.chain = []; this.solving = 0; this.summonWin = false; if (this.probeChain) this.probeDone = true; break;   // チェーンの解決後は「召喚・特殊召喚に成功した時」の場面ではない
       // 召喚・特殊召喚・反転召喚に成功した：その直後の場面（奈落の落とし穴・神の宣告などで反応できる）。チェーン確認「自動」でも聞く
       case MSG.SUMMONED: case MSG.SPSUMMONED: case MSG.FLIPSUMMONED: this.summonWin = true; break;
       case MSG.CHAIN_NEGATED: case MSG.CHAIN_DISABLED: {
@@ -835,6 +845,43 @@ const isSelectMsg = m => SELECT_TYPES.has(m.type);
 //   off（オフ）：チェーンの確認はしない（必ず答える場面と、自分のカードの誘発効果だけ聞く）
 const locKey = (con, loc, seq) => `${con}-${loc}-${seq}`;
 
+// 場に表側で置いてある魔法・罠の効果で、試しに発動しても何も起きないもの（サーチ・特殊召喚・選択なども無い）。戻り値：番号の集合
+function noEffectActivations(d, list) {
+  const out = new Set();
+  let field = null;
+  list.forEach((a, i) => {
+    if (a.controller !== d.me) return;
+    const c = DB.byId.get(a.code);
+    if (!c || !(a.location & (LOC.SZONE | LOC.FZONE)) || !(has(c, T.SPELL) || has(c, T.TRAP))) return;
+    field = field || d.query()[d.me];
+    const s = field.s[a.location === LOC.FZONE ? 5 : a.sequence];
+    if (s && s.position & 5 && !d.probeActivate(i)) out.add(i);
+  });
+  return out;
+}
+
+// 発動しても今は何も起きない、永続魔法・永続罠のカード自体の発動（手札から、または裏側でセットしたもの）を調べる。
+// list：行動の選択の activates（kind 'idle'）か、チェーンの確認の selects（'chain'）。戻り値：何も起きない番号の集合。
+// 「発動できる」効果や発動時の処理が無いカード（ずっと効果が続くだけのカード）は、発動に意味があるので調べない
+function uselessCardActivations(d, list, kind) {
+  const out = new Set();
+  let field = null;
+  list.forEach((a, i) => {
+    if (a.controller !== d.me) return;
+    const c = DB.byId.get(a.code);
+    if (!c || !((has(c, T.SPELL) || has(c, T.TRAP)) && has(c, T.CONTINUOUS))) return;
+    if (a.location !== LOC.HAND) {
+      if (!(a.location & (LOC.SZONE | LOC.FZONE))) return;
+      field = field || d.query()[d.me];
+      const s = field.s[a.location === LOC.FZONE ? 5 : a.sequence];
+      if (!s || s.position & 5) return;   // 表側のカードの効果はエンジンが条件を見ている
+    }
+    if (!/発動できる|発動時の効果処理|発動時に/.test(c.jaText || '')) return;
+    if (!d.probeActivate(i, kind)) out.add(i);
+  });
+  return out;
+}
+
 function skippable(m, duel) {
   // 召喚・特殊召喚したカード自身の「召喚・特殊召喚した場合」の効果は、聞かずに発動する（対象などは自分で選ぶ）
   if (duel && duel.autoTrigger && duel.justSummoned.size) {
@@ -873,6 +920,11 @@ function skippable(m, duel) {
     }
     // フェイズの変わり目で聞くのは、チェーン確認が「オン」のときだけ（オンはもともと、発動できるものがあれば毎回聞く）
     if (!ask) return { type: RES.SELECT_CHAIN, index: null };
+    // 発動しても何も起きない永続魔法・永続罠しか無ければ、止まらない（光らせもしない）
+    if (duel && !duel.noUselessCheck && !duel.probing) {
+      duel.chainUseless = uselessCardActivations(duel, m.selects, 'chain');
+      if (m.selects.every((c, i) => c.controller !== duel.me || isToolCode(c.code) || duel.chainUseless.has(i))) return { type: RES.SELECT_CHAIN, index: null };
+    }
   }
   if (m.type === MSG.SORT_CHAIN) return { type: RES.SORT_CARD, order: null };
   if (m.type === MSG.ROCK_PAPER_SCISSORS) return { type: RES.ROCK_PAPER_SCISSORS, value: 1 + Math.floor(Math.random() * 3) };
@@ -1294,7 +1346,7 @@ function cpuThink(m, duel, kind) {
   const hist = duel.history();
   // 手順 path を打ったあとの複製（CPU が次の手を選ぶ場面、または相手の番まで進めたもの）
   const play = path => {
-    const t = new AutoDuel({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
+    const t = new duel.constructor({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
     t.noThink = true;
     t.create();
     t.stopAtCpu = true;   // 流し直したあと、今の判断の場面（CPU の番）で止める
@@ -1356,7 +1408,7 @@ function cpuChainThink(m, duel) {
     if (performance.now() - t0 > 3500) break;   // 考えすぎない
     let t = null;
     try {
-      t = new AutoDuel({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
+      t = new duel.constructor({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
       t.noThink = true;
       t.create();
       t.stopAtCpu = true;
@@ -1419,7 +1471,7 @@ function cpuChoiceThink(m, duel, answers) {
     if (performance.now() - t0 > CPU_CHOICE_TIME) break;   // 考えすぎない
     let t = null;
     try {
-      t = new AutoDuel({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
+      t = new duel.constructor({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
       t.noThink = true;
       t.create();
       t.stopAtCpu = true;
@@ -1537,7 +1589,7 @@ function cpuMustCounter(duel, nowIndex, code) {
   const playout = fireAt => {
     let t = null;
     try {
-      t = new AutoDuel({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
+      t = new duel.constructor({ main: duel.main, extra: duel.extra, handIds: duel.handIds, handSize: duel.handSize, seed: duel.seed, opp: duel.opp, chainMode: 'off', autoTrigger: true, tools: duel.tools, rule: duel.rule, speed: duel.speed, errata: duel.errata, sv: duel.sv });
       t.noThink = true;
       t.create();
       t.stopAtCpu = true;

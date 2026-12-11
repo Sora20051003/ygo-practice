@@ -405,8 +405,9 @@ class LocalDuelTransport {
     }
   }
   emitRoom() { if (this.h && this.room) this.h.room(JSON.parse(JSON.stringify(this.room))); }
-  async create() {
-    this.code = newRoomCode();
+  async create(code) {
+    this.code = code || newRoomCode();   // 大会の試合は決まったコードで作る
+    this.isHost = true;
     this.room = { host: this.me.uid, hostName: this.me.name, guest: null, guestName: null, status: 'waiting', ready: {}, decks: {}, turn: 0, turnPlayer: null, phase: 'DP', winner: null };
     return this.code;
   }
@@ -551,11 +552,12 @@ async function quickMatch() {
   finally { matching = false; }
 }
 
-async function duelJoin(code) {
+// opts.quiet：入れなかったときに知らせない（大会で、相手が部屋を作るのを待って何度か試すとき）。入れたら true
+async function duelJoin(code, opts = {}) {
   code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length !== 6) { toast('部屋コードは6文字です'); return; }
-  if (duelOpening) return;
-  if (Duel.t && Duel.code === code) return;   // もうその部屋にいる
+  if (code.length !== 6) { toast('部屋コードは6文字です'); return false; }
+  if (duelOpening) return false;
+  if (Duel.t && Duel.code === code) return true;   // もうその部屋にいる
   duelOpening = true;
   closeOldRoom();
   Duel.me = duelMe();
@@ -563,8 +565,11 @@ async function duelJoin(code) {
   try {
     await Duel.t.join(code);
     enterRoom(code);
-  } catch (e) { toast(e.message || '部屋に入れませんでした'); }
-  finally { duelOpening = false; }
+    return true;
+  } catch (e) {
+    if (opts.quiet) closeOldRoom(); else toast(e.message || '部屋に入れませんでした');
+    return false;
+  } finally { duelOpening = false; }
 }
 
 function enterRoom(code) {
@@ -754,21 +759,6 @@ function onDuelRoom(r) {
     Duel.timeoutSent = false; Duel.endedShown = false; Duel.extraEndSent = false; Duel.matchTimeSent = r.timeUpTurn != null;
     beginNetDuel(); }   // 対戦はいつも効果を自動処理（手動はなくした）
   if (Duel.active) {
-    // ターンが変わったら、自分の盤面のターン数・通常召喚・使用済みを更新
-    const key = r.turn + ':' + r.turnPlayer;
-    if (key !== Duel.turnKey && Board.S && !Auto.net) {
-      // 持ち時間：ターンが始まった時刻（この端末の時計）
-      if (r.turnPlayer === me) Duel.myTurnStart = Date.now(); else Duel.oppTurnStart = Date.now();
-      Duel.turnKey = key;
-      Board.S.turn = r.turn;
-      if (r.turnPlayer === me) {
-        Board.S.ns = false; Board.S.used = []; Board.S.usedEff = [];
-        toast(r.turn === 1 && !r.firstDraw ? 'あなたの先攻です（最初のターンはドローしません）' : 'あなたのターンです。画面をタッチしてドローしてください');
-        Duel.drawPending = r.turn > 1 || !!r.firstDraw;   // ドローフェイズ：画面をタッチしたらドロー
-      } else Duel.drawPending = false;
-      renderManualDrawTap();
-      persist(); renderBoard();
-    }
     // フェイズが変わったら盤面を描き直す（光らせる・カードのボタンをフェイズに合わせるため）
     if (r.phase !== Duel.lastPhase && Board.S) { Duel.lastPhase = r.phase; renderBoard(); }
     if (typeof recDuelFrame === 'function' && !Auto.net) recDuelFrame();
@@ -814,6 +804,8 @@ function onDuelRoom(r) {
     showModal({ title: '🏆 マッチ戦 終了', body: el('div', { class: 'stack' }, el('p', { class: 'coin-result', text: `あなた ${w[me] || 0} - ${w[opp] || 0} ${oppName()}` }), el('p', { text })), buttons: [{ label: 'OK', primary: true, onClick: () => {} }] });
     setTimeout(() => { if (Duel.room && Duel.room.matchOver) leaveRoom(); }, 1500);
   }
+  // 大会の試合：勝ち負けが決まったら大会に記録する（1デュエルなら終わったとき、マッチ戦ならマッチが決まったとき）
+  if (r.tourney && r.status === 'ended' && (!r.match || r.matchOver) && typeof tourneyReportFromRoom === 'function') tourneyReportFromRoom(r);
   renderDuelLobby();
   renderDuelPanel();
 }
@@ -865,27 +857,6 @@ function onDuelEvent(ev) {
 }
 
 // ---------- 対戦の盤面 ----------
-function beginDuelBoard() {
-  const deck = Decks.get(Duel.deckId) || Decks.current();
-  Duel.solo = { S: Board.S, initial: Board.initial, history: Board.history };
-  const saved = store.get('ygo.duel.board.' + Duel.code, null);
-  Duel.active = true;
-  Duel.endedShown = false;
-  if (saved && saved.S) Board.S = saved.S;   // 読み込み直したときは続きから
-  else {
-    Board.S = buildState(deck, null, 5);
-    Board.S.lp = START_LP;
-    Board.S.plog = ['[T1] 5枚引いて対戦開始'];
-  }
-  Board.initial = null; Board.history = []; Board.pick = null;
-  document.body.classList.add('dueling');
-  if (typeof recDuelStart === 'function' && !(Rec.duel && Rec.duel.code === Duel.code)) recDuelStart();   // 対戦の記録（手動）
-  switchView('board');
-  persist();
-  renderBoard();
-  feed('対戦開始！', 'sys');
-}
-
 function endDuelBoard() {
   Duel.active = false;
   document.body.classList.remove('dueling', 'netauto');
@@ -1068,6 +1039,8 @@ function renderDuelLobby() {
   box.innerHTML = '';
   const me = duelMe();
   if (!Duel.code) {
+    // 大会の画面を開いているときは、大会の画面だけ出す
+    if (typeof Tourney !== 'undefined' && Tourney.view) { box.append(tourneyScreen()); return; }
     const codeInput = el('input', { type: 'text', placeholder: '例：AB3CDE', maxlength: 8, class: 'room-input', autocomplete: 'off' });
     const nameIn = el('input', { type: 'text', value: me.name, maxlength: 20, class: 'full', autocomplete: 'nickname' });
     nameIn.addEventListener('change', () => { const v = nameIn.value.trim(); try { if (v) localStorage.setItem('ygo.duelName', v); else localStorage.removeItem('ygo.duelName'); } catch { /* 保存できなくてもよい */ } announcePresence(); });
@@ -1094,6 +1067,7 @@ function renderDuelLobby() {
       el('button', { class: 'btn', text: '📼 盤面の記録（対戦の記録を見る）', onclick: () => openRecords() }),
       last && last.code ? el('button', { class: 'btn', text: `前回の部屋（${last.code}）に戻る`, onclick: () => { Duel.deckId = last.deckId; if (last.host) duelCreate(last.code); else duelJoin(last.code); } }) : null,
       el('p', { class: 'muted small-note', text: 'ログインしていなくても対戦できます（誰でも使える公開の中継サーバーを通して対戦します。部屋を作った人がアプリを閉じると部屋はなくなります）。' })));
+    if (typeof tourneyLobbyPanel === 'function') box.append(tourneyLobbyPanel());
     box.append(friendsPanel(false));
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') duelJoin(codeInput.value); });
     return;
@@ -1109,13 +1083,14 @@ function renderDuelLobby() {
     uid === me.uid && r.decks && r.decks[uid] ? el('span', { class: 'muted', text: `（${r.decks[uid]}）` }) : null);
   box.append(el('div', { class: 'panel duel-card' },
     el('h2', null, '部屋コード ', el('span', { class: 'room-code', text: Duel.code })),
+    typeof tourneyRoomNote === 'function' ? tourneyRoomNote(r) : null,
     el('div', { class: 'row' },
       el('button', { class: 'btn small', text: 'コードをコピー', onclick: () => navigator.clipboard.writeText(Duel.code).then(() => toast('コピーしました')) }),
       shareUrl && !/^MATCH/.test(Duel.code) ? el('button', { class: 'btn small primary', text: '📨 招待リンクを送る', onclick: shareInvite }) : null),
     /^MATCH/.test(Duel.code) && r && !r.guest ? el('p', { class: 'duel-wait', text: '🎲 だれかが来るのを待っています…（この画面のままお待ちください）' }) : null,
     el('ul', { class: 'duel-players' }, r ? [player(r.host, r.hostName), player(r.guest, r.guestName)] : el('li', { text: '接続中…' })),
     r && r.match && r.duelNo ? el('p', { class: 'coin-result', text: matchScoreText(r) }) : null,
-    r && r.status === 'playing' ? el('button', { class: 'btn primary', text: '▶ 対戦の盤面を開く', onclick: () => { if (!Duel.active) beginDuelBoard(); else switchView('board'); } })
+    r && r.status === 'playing' ? el('button', { class: 'btn primary', text: '▶ 対戦の盤面を開く', onclick: () => { if (!Duel.active) beginNetDuel(); else switchView('board'); } })
       // マッチ戦の途中（1本目が終わったあと）は、設定は変えられない。次のデュエルを待つ
       : r && r.match && !r.matchOver && ((r.duelNo || 1) > 1 || r.status === 'ended') ? el('p', { class: 'muted', text: '次のデュエルの準備をしています…（先攻・後攻が決まると始まります）' })
       : el('div', { class: 'stack' },
@@ -1252,6 +1227,9 @@ function setupDuel() {
 
   // 記録の共有リンク（…#rec=… / #recid=…）で開かれたら再生する
   if (typeof openRecordFromHash === 'function') { openRecordFromHash(); window.addEventListener('hashchange', openRecordFromHash); }
+  // 大会のリンク（…#tourney=ABCDEF）で開かれたら、その大会を開く
+  const tm = location.hash.match(/tourney=([A-Z0-9]{6})/i);
+  if (tm) { history.replaceState(null, '', location.pathname + location.search); switchView('duel'); openTourney(tm[1]); }
   // 招待リンク（…#room=ABCDEF）で開かれたら、その部屋に入る
   const m = location.hash.match(/room=([A-Z0-9]{6})/i);
   if (m && duelMe()) {
@@ -1266,21 +1244,6 @@ function oppStatBadge(p) {
   if (!p || !p.faceUp) return null;
   const card = p.token ? { type: T.MONSTER | T.TOKEN, atk: p.token.atk, def: p.token.def } : (p.id ? DB.byId.get(p.id) : null);
   return card ? statBadge(card, p) : null;
-}
-
-// ---------- 対戦（手動）のドロー：自分のターンになったら、画面をタッチして1枚ドロー ----------
-function renderManualDrawTap() {
-  let n = document.getElementById('draw-tap');
-  const on = Duel.drawPending && Duel.active && !Auto.net && Board.S && !Board.S.auto && myTurn() && Duel.room && Duel.room.status === 'playing';
-  if (!on) { if (n && n.dataset.manual) n.remove(); return; }
-  if (n) return;
-  if (typeof hideActionPopup === 'function') hideActionPopup();
-  n = el('div', { id: 'draw-tap', class: 'draw-tap', role: 'button', dataset: { manual: '1' } }, el('div', { class: 'draw-tap-label' }, el('b', { text: 'ドローフェイズ' }), el('span', { text: 'タップしてドロー' })));
-  n.addEventListener('click', () => {
-    if (document.querySelector('.ap-sheet:not([hidden]), #modal-root .modal-back') || (typeof pauseOpen === 'function' && pauseOpen())) return;
-    drawCard();   // drawCard の中で、ドロー待ちを終える
-  });
-  document.body.append(n);
 }
 
 // ---------- 対戦のフェイズ・ターン（一人回しと同じフェイズの帯から操作する） ----------
@@ -1365,6 +1328,7 @@ function matchScoreText(r) {
 }
 // 部屋の画面：試合の形式（1デュエル／マッチ戦）。部屋を作った人が決める
 function duelMatchSetting(r) {
+  if (r && r.tourney) return el('p', { class: 'muted', text: `試合の形式：${r.match ? 'マッチ戦（2本先取）' : '1デュエル'}（大会の設定）` });
   const isHost = r && r.host === Duel.me.uid;
   const match = !!(r && r.match);
   if (!isHost) return el('p', { class: 'muted', text: `試合の形式：${match ? 'マッチ戦（2本先取・OCGの大会のルール）' : '1デュエル'}（部屋を作った人が決めます）` });
@@ -1630,6 +1594,7 @@ function duelDeckSetting(r, amReady) {
 }
 function duelRegSetting(r) {
   const x = roomReg(r);
+  if (r && r.tourney) return el('p', { class: 'muted', text: `レギュレーション：${regLabel(x)}（大会の設定）` });
   const isHost = r && r.host === Duel.me.uid;
   if (!isHost) return el('div', null,
     el('p', { class: 'muted', text: `レギュレーション：${regLabel(x)}${x.cutoff ? `・${x.cutoff.replace(/-/g, '/')} までに発売されたカード` : ''}（部屋を作った人が決めます）` }),

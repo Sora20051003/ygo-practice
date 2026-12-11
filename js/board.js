@@ -159,7 +159,7 @@ function moveCard(uid, dest, note) {
   log(`${card.name}: ${fromLabel} → ${toLabel}${note ? '　' + note : ''}`, `${pubName}: ${fromLabel} → ${toLabel}${note ? '　' + note : ''}`);
 
   // デッキから手札・場などへ持ってきたら（ドローや上から墓地送りを除く）シャッフル
-  if (loc.zone === 'deck' && dest.zone !== 'deck' && !dest.noShuffle && $('#b-autoshuffle').checked) {
+  if (loc.zone === 'deck' && dest.zone !== 'deck' && !dest.noShuffle && ($('#b-autoshuffle') || { checked: true }).checked) {
     shuffleArr(S.deck);
     log('デッキをシャッフル');
   }
@@ -328,20 +328,12 @@ function openCardMenu(uid, x, y) {
     if (autoActionPopup(uid)) return;
     // 今できる操作が無いカード：「今できる操作はありません」のメニューは出さず、カードの説明だけを出す（スマホの縦画面は説明の窓）
     if (l && !autoActions(l.inst).length) { Board.selected = uid; if (isMobile() && !l.inst.tokenCard) showBoardDetail(l); return; }
+    return;
   }
+  // 自動処理でない盤面（昔の手動の記録を再生しているときなど）：カードの説明だけを出す（動かす操作は無い）
   Board.selected = uid;
   const loc = locate(uid);
-  // 手動・対戦：手札・場のカードは、自動処理と同じく、カードの上に「召喚・効果の発動」のボタンを出す（ほかの操作は「その他の操作…」）
-  if (Board.S && !Board.S.auto && loc && (loc.zone === 'hand' || FIELD_ZONES.includes(loc.zone))) {
-    if (!isMobile()) showBoardDetail(loc);
-    if (quickActionPopup(uid, x, y)) return;
-  }
-  const items = cardMenuItems(uid);
-  if (isMobile()) {
-    // スマホは詳細欄が画面外なので、メニューの先頭に「カードの詳細」を出す
-    if (loc && !loc.inst.tokenCard) items.splice(1, 0, { label: '🔍 カードの詳細を見る', onClick: () => showBoardDetail(locate(uid) || loc) }, { sep: true });
-  } else if (loc) showBoardDetail(loc);
-  showMenu(x, y, items);
+  if (loc) showBoardDetail(loc);
 }
 
 function showBoardDetail(loc) {
@@ -364,9 +356,7 @@ function showBoardDetail(loc) {
 
 // スマホ用の下のボタン
 function setupMobileBar() {
-  $('#mb-draw').onclick = () => { if (Board.S) drawCard(); else toast('先に「シャッフルして開始」を押してください'); };
   $('#mb-undo').onclick = () => { if (Board.S) undo(); };
-  $('#mb-shuffle').onclick = () => { if (Board.S) shuffleDeck(); };
   $('#mb-log').onclick = () => {
     const S = Board.S;
     const list = el('ol', { class: 'log sheet-log' }, (S ? S.log : []).map(l => el('li', { text: l })));
@@ -559,7 +549,6 @@ function drawCard() {
   const S = Board.S;
   if (S.auto) return;
   // 対戦（手動）：ドロー待ちを終える（画面のドローの表示を消す）
-  if (typeof Duel !== 'undefined' && Duel.drawPending) { Duel.drawPending = false; renderManualDrawTap(); }
   // 先攻の最初のターンのドローフェイズは、ドローしない（デッキが0枚でも負けにしない。負けになるのは、ターンが返ってきてドローできないとき）
   if (!S.deck.length && S.turn === 1 && S.phase === 'DP' && !firstTurnDraw() && !(typeof Duel !== 'undefined' && Duel.active)) { toast('先攻の最初のターンはドローしません（デッキが0枚でも負けになりません）'); return; }
   if (!S.deck.length) { commit(); deckOutLose(); return; }   // デッキ切れで負け
@@ -733,7 +722,7 @@ function renderBoard() {
       el('p', { class: 'muted', text: 'デッキは「デッキ作成」タブで作れます。' })));
     $('#hand').innerHTML = '';
     $('#b-log').innerHTML = '';
-    $('#b-used').innerHTML = '';
+    if (typeof renderThinking === 'function') renderThinking();
     return;
   }
   Board.glow = typeof computeGlow === 'function' ? computeGlow(S) : null;   // glow.js が読み込めていなくても盤面は出す
@@ -778,24 +767,11 @@ function renderBoard() {
     banner.append(el('span', { text: Board.pick.label }), el('button', { class: 'btn small', text: 'キャンセル（Esc）', onclick: cancelPick }));
   }
 
-  $('#b-ns').textContent = '通常召喚：' + (S.ns ? '使用済み' : '未使用');
-  $('#b-ns').classList.toggle('on', S.ns);
-  $('#b-turn').textContent = `ターン終了（今T${S.turn}）`;
-
-  const used = $('#b-used');
-  used.innerHTML = '';
-  if (!S.used.length && !(S.usedEff || []).length) used.append(el('li', { class: 'muted', text: 'カードのメニューから記録できます' }));
-  for (const n of S.used) used.append(el('li', null, n, el('button', { class: 'x', title: '外す', text: '×', onclick: () => toggleUsed(n) })));
-  // 効果ごとの使用済み（「②の効果を発動」で自動で記録したもの）
-  for (const k of S.usedEff || []) {
-    const [nm, num] = k.split('|');
-    used.append(el('li', null, `${nm}（${num}）`, el('button', { class: 'x', title: '外す', text: '×', onclick: () => { commit(); Board.S.usedEff = Board.S.usedEff.filter(x => x !== k); log(`${nm}: ${num}の使用済みマークを外す`); finishChange(); } })));
-  }
-
   const logEl = $('#b-log');
   logEl.innerHTML = '';
   for (const line of S.log) logEl.append(el('li', { text: line }));
   logEl.scrollTop = logEl.scrollHeight;
+  if (typeof renderThinking === 'function') renderThinking();   // どっちが考えているか（マスターデュエル風）
 
   // 対戦中なら、変わった盤面を相手に送る
   if (dueling) duelAfterRender();
@@ -819,11 +795,6 @@ function setupBoardView() {
   $('#b-start').onclick = () => startGame();
   $('#b-pickhand').onclick = openPickHand;
   $('#b-restart').onclick = restartSame;
-  $('#b-draw').onclick = () => { if (Board.S) drawCard(); };
-  $('#b-shuffle').onclick = () => { if (Board.S) shuffleDeck(); };
-  $('#b-undo').onclick = () => { if (Board.S) undo(); };
-  $('#b-rewind').onclick = () => { if (Board.S) redo(); };
-  $('#b-token').onclick = () => { if (Board.S) openToken(); };
   setupAutoPlay();
   setupTimer();
   $('#b-firstdraw').value = firstTurnDraw() ? '1' : '0';
@@ -874,11 +845,6 @@ function setupBoardView() {
   }
   $('#b-mode').addEventListener('click', () => setTimeout(renderPauseSummary));
   renderPauseSummary();
-  $('#b-glow').checked = Glow.on;
-  $('#b-glow').onchange = e => { Glow.on = e.target.checked; store.set('ygo.glow', Glow.on); renderBoard(); };
-  $('#b-ns').onclick = () => { if (!Board.S) return; commit(); Board.S.ns = !Board.S.ns; log(Board.S.ns ? '通常召喚を使用済みに' : '通常召喚を未使用に'); finishChange(); };
-  $('#b-turn').onclick = endTurn;
-  $('#b-used-clear').onclick = () => { if (!Board.S || (!Board.S.used.length && !(Board.S.usedEff || []).length)) return; commit(); Board.S.used = []; Board.S.usedEff = []; log('使用済みマークをすべて外す'); finishChange(); };
   $('#b-copylog').onclick = () => {
     if (!Board.S) return;
     navigator.clipboard.writeText(Board.S.log.join('\n')).then(() => toast('ログをコピーしました'));
@@ -1494,86 +1460,6 @@ function levelBadge(card, inst) {
   const cls = !base || cur === base ? '' : cur > base ? ' up' : ' down';
   return el('div', { class: 'lv-badge ' + kind + cls, title: (kind === 'rank' ? 'ランク ' : 'レベル ') + cur },
     el('span', { class: 'lv-star', text: kind === 'rank' ? '☆' : '★' }), el('span', { text: String(cur) }));
-}
-
-// ---------- 主な操作だけのボタン（手動・対戦） ----------
-// カードを押したとき、カードの上に「召喚・特殊召喚・効果の発動」だけを出す（ほかは「その他の操作…」）。
-// 出すかどうかは、今の盤面をエンジンで判定した結果（glow.js の snapActions）に合わせる
-function quickActionPopup(uid, x, y) {
-  if (typeof hideActionPopup === 'function') hideActionPopup(true);
-  const node = document.querySelector(`.bcard[data-uid="${uid}"]`);
-  const loc = locate(uid);
-  if (!node || !loc) return false;
-  const inst = loc.inst, c = cardOf(inst), z = loc.zone;
-  const items = cardMenuItems(uid);
-  const snap = typeof snapActions === 'function' ? snapActions(Board.S) : null;
-  const r = snap ? (snap.get(uid) || {}) : null;
-  const acts = [];
-  const add = (label, kind, fn) => acts.push({ label, kind, onClick: fn });
-  const mZones = isExtraType(c) ? ['m', 'emz'] : ['m'];
-  // 判定できたときはその結果だけ。判定中・判定できないときは出さない（「操作…」から全部の操作ができる）
-  const canSummon = r ? r.summon : false;
-  const canSp = r ? r.spsummon : false;
-  const canAct = r ? r.activate : false;
-  if (canSummon) add('召喚', 'b', () => requestPlace(uid, { zones: ['m'], faceUp: true, pos: 'atk', ns: true, verb: '（通常召喚）' }));
-  if (canSp) add('特殊召喚', 'b', () => requestPlace(uid, { zones: mZones, faceUp: true, pos: 'atk', verb: '（特殊召喚）' }));
-  if (canAct) {
-    if (!isMonster(c) && z === 'hand') {
-      if (has(c, T.FIELD)) add('発動する', 'y', () => requestPlace(uid, { zones: ['f'], faceUp: true, verb: '（発動）' }));
-      else add('発動する', 'y', () => requestPlace(uid, { zones: ['s'], faceUp: true, verb: '（発動）' }));
-    } else if (!isMonster(c) && !inst.faceUp) {
-      add('発動する', 'y', () => changeInst(uid, (S, i) => { i.faceUp = true; if (onceOnlyCard(c) && !S.used.includes(c.name)) S.used.push(c.name); }, `${c.name}: 発動`));
-    } else {
-      // 発動できる効果が複数あるとき（①と②など）は効果ごとのボタンにして、どれを使ったか記録する
-      const acts2 = (r.acts || []).filter((a, i, arr) => arr.findIndex(b => b.n === a.n) === i);
-      if (acts2.length > 1 && acts2.every(a => a.n)) for (const a of acts2) add(`${a.n}の効果を発動`, 'y', () => announceActivation(uid, a.n));
-      else add('効果を発動', 'y', () => announceActivation(uid, acts2.length === 1 ? acts2[0].n : ''));
-    }
-  }
-  const box = el('div', { class: 'ap-actions', id: 'ap-actions' },
-    acts.map(a => el('button', { class: 'ap-act' + (a.kind ? ' k-' + a.kind : ''), text: a.label, onclick: e => { e.stopPropagation(); hideActionPopup(); a.onClick(); } })),
-    el('button', { class: 'ap-act k-info', text: acts.length ? 'その他の操作…' : '操作…', onclick: e => { e.stopPropagation(); hideActionPopup(); showMenu(x, y, items); } }),
-    isMobile() ? el('button', { class: 'ap-act k-info', text: '🔍 詳細', onclick: e => { e.stopPropagation(); hideActionPopup(); showBoardDetail(locate(uid) || loc); } }) : null);
-  document.body.append(box);
-  const rr = localRect((document.getElementById('hand-zoom') || node).getBoundingClientRect()), b = { width: box.offsetWidth, height: box.offsetHeight };
-  let left = rr.left + rr.width / 2 - b.width / 2, top = rr.top - b.height - 6;
-  if (top < 4) top = rr.bottom + 6;
-  left = Math.max(4, Math.min(left, viewW() - b.width - 4));
-  box.style.left = left + 'px'; box.style.top = top + 'px';
-  setTimeout(() => document.addEventListener('pointerdown', onOutsideAction, true), 0);
-  return true;
-}
-
-// 手動モード：発動できる効果がすべて「このカード名の〜は1ターンに1度」のカード（1回発動したら、このターンはもう発動できない）
-function onceOnlyCard(c) {
-  if (typeof optInfo !== 'function' || !c || !c.jaText) return false;
-  const text = has(c, T.PENDULUM) && c.jaText.includes('【モンスター効果】') ? c.jaText.split('【モンスター効果】')[1] : c.jaText;
-  const o = optInfo(text);
-  if (o.all) return true;
-  const acts = o.order.filter(n => n !== o.proc);
-  return acts.length > 0 && acts.every(n => o.once.has(n));
-}
-
-// モンスターなどの効果の発動を記録する（手動なので、効果の中身は自分で処理する）。対戦なら相手にも知らせて、手札のカードは公開する
-function announceActivation(uid, n) {
-  const l = locate(uid);
-  if (!l) return;
-  const c = cardOf(l.inst);
-  commit();
-  log(`${c.name} の${n ? n + 'の' : ''}効果を発動`);
-  if (onceOnlyCard(c)) { if (!Board.S.used.includes(c.name)) Board.S.used.push(c.name); }   // もう使えないカードは光らせない
-  else if (n && typeof optInfo === 'function' && optInfo(effText(c)).once.has(n)) {
-    // 「このカード名の②の効果は1ターンに1度」：使った効果だけ記録する（ほかの効果はまだ光る）
-    const S = Board.S;
-    S.usedEff = S.usedEff || [];
-    if (!S.usedEff.includes(c.name + '|' + n)) S.usedEff.push(c.name + '|' + n);
-  }
-  finishChange();
-  if (typeof Duel !== 'undefined' && Duel.active) {
-    if (l.zone === 'hand') duelReveal(c, '手札');
-    Duel.t.sendEvent({ type: 'sys', text: `${Duel.me.name}：${c.name} の効果を発動` });
-  }
-  toast(`${c.name} の効果を発動しました（効果の処理は手で行ってください）`);
 }
 
 // ---------- フェイズが変わったとき、画面の真ん中に大きく出す ----------
