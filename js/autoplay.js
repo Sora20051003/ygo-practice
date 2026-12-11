@@ -224,6 +224,7 @@ function scheduleCpu() {
   const d = Auto.duel;
   if (!d) return;
   d.cpuSlow = cpuDelay() > 0;
+  scheduleThink(d);
   if (!d.cpuWait || d.cpuTimer) return;
   const go = () => {
     // 発動の演出が出ているあいだは、終わるまで待つ
@@ -235,6 +236,20 @@ function scheduleCpu() {
     autoAfter();
   };
   d.cpuTimer = setTimeout(go, cpuDelay());
+}
+
+// CPU が考える選択（d.cpuThink）：画面を描き直してから考える。
+// requestAnimationFrame のあとに setTimeout を挟むと、押したボタンが閉じた画面と「考えています」の表示が先に出る
+function scheduleThink(d) {
+  if (!d.cpuThink || d.thinkTimer) return;
+  d.thinkTimer = true;
+  requestAnimationFrame(() => setTimeout(() => {
+    d.thinkTimer = null;
+    if (Auto.duel !== d || !d.cpuThink) return;
+    if (!autoActive()) return;   // 手動モードに切り替えたら止める（戻したときに続きから）
+    try { d.resumeThink(); } catch (e) { console.error(e); showError('相手の処理中にエラーが起きました', e); }
+    autoAfter();
+  }, 0));
 }
 
 // ---------- カードを見せる・確認する ----------
@@ -301,6 +316,7 @@ function autoPanel() {
   if (d.ended) text = `対戦終了（${d.ended}）`;
   else if (!p && d.remoteAsk) text = `${oppName()}が操作しています…`;
   else if (!p && d.cpuWait) text = '相手（CPU）が操作しています…';
+  else if (!p && d.cpuThink) text = '相手（CPU）が考えています…';
   else if (!p && d.drawWait) text = `T${d.turn} ドローフェイズ：画面をタッチしてドロー`;
   else if (!p) text = '処理中…';
   else if (p.type === MSG.SELECT_IDLECMD) text = `T${d.turn} ${phase}：カードをクリックして操作`;
@@ -404,6 +420,7 @@ async function autoStart(handIds) {
   Auto.duel.drawTap = true;   // 自分のドローフェイズは、画面をタッチするまでドローしない
   Auto.duel.vsCpu = oppMode() === 'cpu';   // CPU との対戦（デッキで対戦）：時間切れで負け
   Auto.duel.cpuSlow = cpuDelay() > 0;
+  Auto.duel.deferThink = true;   // CPU が考える前に画面を描き直す（ボタンを押したときに固まらないように）
   noteLinkRemoved(Auto.duel.extra, Auto.duel.rule);
   try { Auto.duel.start(); } catch (e) { console.error(e); showError('開始できませんでした', e); Auto.duel = null; renderBoard(); return; }
   autoAfter();
@@ -445,7 +462,7 @@ async function autoResume() {
   d.offStrict = true;
   d.drawTap = true;
   d.vsCpu = oppMode() === 'cpu';
-  Auto.duel = d; Auto.deckId = saved.deckId; d.cpuSlow = cpuDelay() > 0;
+  Auto.duel = d; Auto.deckId = saved.deckId; d.cpuSlow = cpuDelay() > 0; d.deferThink = true;
   try { d.create(); d.run(saved.items.map(x => ({ ...x }))); } catch (e) { console.error(e); Auto.duel = null; return; }
   if (autoActive()) autoAfter(true);
 }
@@ -1553,7 +1570,7 @@ function thinkingSide() {
   const d = Auto.duel;
   if (!d || d.ended || !autoActive() || !Board.S || !Board.S.auto) return null;
   if (d.drawWait) return 'me';
-  if (d.cpuWait || d.remoteAsk) return 'opp';
+  if (d.cpuWait || d.cpuThink || d.remoteAsk) return 'opp';
   const p = d.pending;
   if (!p) return null;
   return p.player === d.me ? 'me' : 'opp';

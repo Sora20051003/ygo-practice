@@ -1060,7 +1060,7 @@ function timeUp() {
   const d = typeof Auto !== 'undefined' && autoActive() && Auto.duel;
   if (d && !d.ended && d.vsCpu) {
     d.ended = '自分の負け（時間切れ）';
-    d.pending = null; d.cpuWait = null; d.drawWait = false;
+    d.pending = null; d.cpuWait = null; d.cpuThink = null; d.drawWait = false;
     d.addLog(`---- 時間切れ（${timeLabel(timeLimit())}）：自分の負け ----`);
     closeAllModals();
     if (typeof closePromptModal === 'function') closePromptModal();

@@ -516,7 +516,7 @@ class AutoDuel {
   netCreate() {
     const L = Engine.lib, O = Engine.ocg;
     if (this.h) L.destroyDuel(this.h);
-    this.log = []; this.pending = null; this.remoteAsk = null; this.cpuWait = null; this.drawWait = false; this.attacking = null; this.knownSets = new Map(); this.leaving = 0; this.phaseWin = false; this.hint = 0; this.ended = null; this.turn = 0; this.turnPlayer = 0; this.phase = 0;
+    this.log = []; this.pending = null; this.remoteAsk = null; this.cpuWait = null; this.cpuThink = null; this.drawWait = false; this.attacking = null; this.knownSets = new Map(); this.leaving = 0; this.phaseWin = false; this.hint = 0; this.ended = null; this.turn = 0; this.turnPlayer = 0; this.phase = 0;
     this.lp = [8000, 8000]; this.chain = []; this.events = []; this.retries = 0; this.locks = []; this.oppAdded = 0; this.oppAddedAsked = 0;
     this.justSummoned = new Set(); this.justMoved = new Set(); this.used = new Map();
     this.rng = seededRandom(Number(BigInt(this.seed[1]) & 0xffffffffn) || 7);
@@ -553,6 +553,19 @@ class AutoDuel {
     if (!this.drawWait) return false;
     this.drawWait = false;
     this.run();
+    return true;
+  }
+
+  // 止めていた CPU の考える選択（cpuThink）を考えて答え、続きを進める
+  resumeThink() {
+    const ask = this.cpuThink;
+    if (!ask) return false;
+    this.cpuThink = null;
+    const auto = cpuAnswer(ask, this);
+    if (!auto) { this.pending = ask; return true; }
+    // 目に見える行動は、いつもどおり一度止めて画面に見せてから行う
+    if (this.cpuSlow && cpuVisible(ask, auto)) { this.cpuWait = auto; return true; }
+    this.respond(auto, true);
     return true;
   }
 
@@ -610,6 +623,9 @@ class AutoDuel {
       if (this.net && ask.player !== this.me) { this.pending = null; this.remoteAsk = ask; return; }
       // 相手の番の入力と、聞くまでもない確認は自動で返す
       // CPU の先読み（noThink の複製）の中では、練習する人の答えも決める：分かっている伏せカードは使ってくるものとして考える
+      // CPU が時間をかけて考える選択（妨害の判断・展開の計画など）：押したボタンの反応を先に画面へ出すため、一度止める。
+      // 画面の側が描き直してから resumeThink を呼んで考える（考えている間は画面が止まるので、その前に「考えています」と出す）
+      if (this.deferThink && !this.noThink && this.opp && ask.player !== this.me && !(this.retry && this.lastWasAuto) && cpuThinksLong(ask, this)) { this.cpuThink = ask; this.pending = null; return; }
       let auto = ask.player !== this.me ? (this.opp ? cpuAnswer(ask, this) : autoAnswer(ask)) : this.noThink ? humanSimAnswer(ask, this) : skippable(ask, this);
       // 自動の答えが通らなかった（同じ選択をもう一度聞かれた）：別の答えを順に試す。自分の選択で試し尽くしたら、画面で選んでもらう
       if (auto && this.retry && this.lastWasAuto) {
@@ -1002,6 +1018,18 @@ function cpuOwnTurnChainIndex(m, duel) {
   const isMonsterEffect = c => { const d = DB.byId.get(c.code); return d && isMonster(d) && !(c.location & LOC.SZONE); };
   const i = m.selects.findIndex(c => c.controller === cpu && c.code !== TOOL_CODE && !(c.location === LOC.HAND && isHandTrap(c.code)) && !inChain(c) && isMonsterEffect(c));
   return i >= 0 ? i : null;
+}
+
+// CPU が答えるのに時間がかかる選択か（先読みをする選択）。すぐ答えられる選択は止めずにそのまま進める（画面の描き直しを増やさない）
+function cpuThinksLong(m, duel) {
+  switch (m.type) {
+    case MSG.SELECT_CHAIN:
+      if (!m.forced && duel.chain.length && duel.chain[duel.chain.length - 1].code === TOOL_CODE) return false;
+      return m.selects.some(c => c.code !== TOOL_CODE);
+    case MSG.SELECT_IDLECMD: case MSG.SELECT_BATTLECMD: return !!(duel.opp && duel.opp.plays);
+    case MSG.SELECT_EFFECTYN: case MSG.SELECT_YESNO: return true;
+    default: return false;
+  }
 }
 
 function cpuAnswer(m, duel) {
@@ -1556,7 +1584,7 @@ const LASTING_TRAPS = new Set(['増殖するG', 'ドロール＆ロックバー�
 // 選び方（今撃つ・撃たない・あとの場面で撃つ）ごとに、複製の中で相手のターンの残りを進め、相手の最終盤面がいちばん弱くなるものを選ぶ。
 // 相手の手札はのぞかない：判断した時点で手札にあったカードは、予測の中で相手に使わせない（今の効果で手札に加わったカードなど、見えているものだけで展開させる）。
 // （サーチ先など効果の処理の中の選択は、エンジンの都合で実際のデッキの中から選ばれる）
-const DISRUPT_TIME = 4000, DISRUPT_STEPS = 200, DISRUPT_MAX_LATER = 2, LASTING_VALUE = 3;
+const DISRUPT_TIME = 2500, DISRUPT_STEPS = 200, DISRUPT_MAX_LATER = 2, LASTING_VALUE = 3;
 const DISRUPT_WIDTH = 2, DISRUPT_DEPTH = 8, DISRUPT_MAXCANDS = 6;   // 相手の展開の予測：良い手順を何本残すか・何手先まで・1つの場面で試す手の数
 const DISRUPT_MIN_GAIN = 0.8;   // 撃つ・あとで撃つのが、撃たないよりこれだけ良くなければ温存する
 const DISRUPT_DECK_VALUE = 3.5;   // 相手がデッキから引き出したカード1枚の価値（手札1枚より高い：たいてい展開の続きにつながる）
