@@ -1387,6 +1387,7 @@ function tickMatchClock(r) {
 // 部屋の画面：持ち時間の設定（部屋を作った人だけが変えられる）
 function duelTimeSetting(r) {
   const lim = (r && r.timeLimit) || 0;
+  if (r && r.tourney) return el('p', { class: 'muted', text: `${r.match && r.matchTime ? '制限時間：OCGマッチ戦（1マッチ40分）' : '持ち時間：' + timeLabel(lim)}（大会の設定）` });
   const isHost = r && r.host === Duel.me.uid;
   // マッチ戦のときだけ「OCGマッチ戦」（1マッチ40分）を選べる
   if (r && r.match) {
@@ -1515,6 +1516,7 @@ function netGameOver(result, reason) {
 // 部屋の画面：対戦のしかた（部屋を作った人だけが変えられる）
 // マスタールール（効果を自動処理する対戦）：部屋を作った人が決める
 function duelRuleSetting(r) {
+  if (r && r.tourney) return el('p', { class: 'muted', text: `ルール：${MASTER_RULES[r.rule] ? MASTER_RULES[r.rule].label : MASTER_RULES.mr5.label}・${SPEED_MODES[r.speed] ? SPEED_MODES[r.speed] : SPEED_MODES['']}（大会の設定）` });
   const rule = MASTER_RULES[r && r.rule] ? r.rule : 'mr5';
   const isHost = r && r.host === Duel.me.uid;
   const speed = SPEED_MODES[r && r.speed] ? r.speed : '';
@@ -1531,6 +1533,7 @@ function duelRuleSetting(r) {
 }
 // エラッタ（効果の変更）があったカードの効果：部屋を作った人が決める（2人で同じにしないと処理がずれる）
 function duelErrataSetting(r) {
+  if (r && r.tourney) return el('p', { class: 'muted', text: `エラッタのあったカード：${ERRATA_MODES[r.errata === 'pre' ? 'pre' : 'post']}（大会の設定）` });
   const mode = r && r.errata === 'pre' ? 'pre' : 'post';
   if (!(r && r.host === Duel.me.uid)) return el('p', { class: 'muted', text: `エラッタのあったカード：${ERRATA_MODES[mode]}（部屋を作った人が決めます）` });
   const sel = el('select', { class: 'full' }, Object.entries(ERRATA_MODES).map(([k, t]) => el('option', { value: k, text: t, selected: k === mode })));

@@ -77,11 +77,80 @@ function tourneyLobbyPanel() {
         el('button', { class: 'btn small', text: '一覧から消す', onclick: () => { forgetTourney(x.code); renderDuelLobby(); } })))) : null);
 }
 
+// ---------- 大会のルール（通常の対戦の部屋と同じ項目。大会の全試合をこのルールで固定する） ----------
+function defaultTourneyRules() {
+  return { reg: { fmt: 'ocg', reg: 'latest' }, rule: 'mr5', speed: '', errata: 'post', timeLimit: typeof timeLimit === 'function' ? timeLimit() : 0, matchTime: false };
+}
+// 禁止・制限の選択肢（各形式の最新・過去のリスト、自分のオリジナル、制限なし）
+function regSelectFor(c) {
+  const sel = el('select', { class: 'full' });
+  const today = new Date().toISOString().slice(0, 10);
+  for (const fmt of Object.keys(FORMATS)) {
+    const f = FORMATS[fmt], g = el('optgroup', { label: f.label });
+    g.append(el('option', { value: `${fmt}|latest`, text: regLabel({ fmt, reg: 'latest' }) }));
+    const latest = DB.banlists[fmt] && DB.banlists[fmt].date;
+    for (const d of (DB.regDates[fmt] || []).filter(d => d !== latest && d <= today)) g.append(el('option', { value: `${fmt}|${d}`, text: `${f.label}・${d.replace(/-/g, '/')}〜（過去のリスト）` }));
+    sel.append(g);
+  }
+  const mine = customRegs();
+  if (mine.length) {
+    const g = el('optgroup', { label: 'オリジナル（中身を参加者と共有します）' });
+    for (const cr of mine) g.append(el('option', { value: 'custom|' + cr.id, text: `★ ${cr.name}` }));
+    sel.append(g);
+  }
+  sel.append(el('option', { value: 'ocg|none', text: regLabel({ reg: 'none' }) }));
+  sel.value = c.reg.reg === 'none' ? 'ocg|none' : c.reg.reg === 'custom' ? 'custom|' + c.reg.custom.id : `${c.reg.fmt}|${c.reg.reg}`;
+  sel.addEventListener('change', () => {
+    const [a, b] = sel.value.split('|'), cutoff = c.reg.cutoff || null;
+    if (a !== 'custom') { c.reg = { fmt: a, reg: b, cutoff }; return; }
+    const cr = customReg(b);
+    if (cr) c.reg = { fmt: cr.base ? cr.base.fmt : 'ocg', reg: 'custom', custom: { id: cr.id, name: cr.name, base: cr.base || null, overrides: cr.overrides || {} }, cutoff };
+  });
+  return sel;
+}
+function tourneyRulesForm(c) {
+  const pick = (map, key, labelOf) => {
+    const sel = el('select', { class: 'full' }, Object.entries(map).map(([k, v]) => el('option', { value: k, text: labelOf(v), selected: k === c[key] })));
+    sel.addEventListener('change', () => { c[key] = sel.value; });
+    return sel;
+  };
+  const cut = el('input', { type: 'date', class: 'cutoff-input', value: c.reg.cutoff || '' });
+  cut.addEventListener('change', () => { c.reg = { ...c.reg, cutoff: cut.value || null }; });
+  const timeText = el('b', { text: timeLabel(c.timeLimit) });
+  const range = el('input', { type: 'range', min: 30, max: 930, step: 30, value: c.timeLimit || 930, class: 'full' });
+  range.addEventListener('input', () => { c.timeLimit = +range.value > 900 ? 0 : +range.value; timeText.textContent = timeLabel(c.timeLimit); });
+  const matchTime = el('input', { type: 'checkbox', checked: !!c.matchTime, onchange: e => { c.matchTime = e.target.checked; } });
+  return el('details', { class: 'duel-more tourney-rules', open: true }, el('summary', { text: 'ルール（全試合このルールで対戦します）' }),
+    el('div', { class: 'stack' },
+      el('label', { class: 'auth-field' }, '禁止・制限', regSelectFor(c)),
+      el('div', { class: 'row wrap' }, el('span', { class: 'muted', text: '発売日の区切り' }), cut, el('span', { class: 'muted small-note', text: 'この日までに発売されたカードだけ（空欄＝区切りなし）' })),
+      el('label', { class: 'auth-field' }, 'ルール（マスタールール）', pick(MASTER_RULES, 'rule', x => x.label)),
+      el('label', { class: 'auth-field' }, 'デュエルの種類', pick(SPEED_MODES, 'speed', x => x)),
+      el('label', { class: 'auth-field' }, 'エラッタのあったカード', pick(ERRATA_MODES, 'errata', x => x)),
+      el('div', { class: 'duel-time' }, el('label', { class: 'muted' }, '1人ずつの持ち時間：', timeText), range,
+        el('p', { class: 'muted small-note', text: '自分のターンの間だけ減ります。なくなったら負けです。右端は無限（時間制限なし）。' })),
+      el('label', { class: 'check' }, matchTime, ' マッチ戦のときは「OCGマッチ戦」（1マッチ40分）にする')));
+}
+// 大会のルールの説明（大会の画面に出す）
+function tourneyRulesText(t) {
+  const rule = MASTER_RULES[t.rule] ? t.rule : 'mr5', speed = SPEED_MODES[t.speed] ? t.speed : '';
+  const reg = t.reg || { fmt: 'ocg', reg: 'latest' };
+  const time = t.match && t.matchTime ? 'OCGマッチ戦（1マッチ40分）' : `持ち時間 ${timeLabel(t.timeLimit || 0)}`;
+  return [MASTER_RULES[rule].label, SPEED_MODES[speed], regLabel(reg) + (reg.cutoff ? `・${reg.cutoff.replace(/-/g, '/')}までに発売` : ''),
+    `エラッタ：${ERRATA_MODES[t.errata === 'pre' ? 'pre' : 'post']}`, time].filter(Boolean).join('・');
+}
+// 試合の部屋に入れる設定（前の版で作った大会は、決めていない項目を入れない＝部屋の初期値のまま）
+function tourneyRoomPatch(t) {
+  const p = { match: !!t.match, matchTime: !!(t.match && t.matchTime), reg: t.reg };
+  for (const k of ['rule', 'speed', 'errata', 'timeLimit']) if (t[k] !== undefined) p[k] = t[k];
+  return p;
+}
+
 // ---------- 大会を作る ----------
 function openCreateTourney() {
   const me = duelMe();
   const nameIn = el('input', { type: 'text', class: 'full', maxlength: 30, value: `${me.name}の大会` });
-  const choice = { format: 'se', progress: 'auto', match: false, fmt: 'ocg', join: true };
+  const choice = { format: 'se', progress: 'auto', match: false, join: true, ...defaultTourneyRules() };
   const seg = (key, opts) => {
     const box = el('div', { class: 'seg full' });
     const draw = () => { box.innerHTML = ''; for (const [v, t] of opts) box.append(el('button', { type: 'button', class: choice[key] === v ? 'on' : '', text: t, onclick: () => { choice[key] = v; draw(); } })); };
@@ -94,7 +163,7 @@ function openCreateTourney() {
     el('div', null, el('label', { class: 'muted', text: '形式' }), seg('format', [['se', 'トーナメント'], ['rr', '総当たり']])),
     el('div', null, el('label', { class: 'muted', text: '対戦カードの抽選' }), seg('progress', [['auto', '全自動（ランダム）'], ['manual', '手動（主催者が決める）']])),
     el('div', null, el('label', { class: 'muted', text: '試合' }), seg('match', [[false, '1デュエル'], [true, 'マッチ戦（2本先取）']])),
-    el('div', null, el('label', { class: 'muted', text: '禁止・制限（最新のリスト）' }), seg('fmt', Object.keys(FORMATS).map(k => [k, FORMATS[k].label]))),
+    tourneyRulesForm(choice),
     el('label', { class: 'check' }, joinBox, ' 自分も参加する'),
     el('p', { class: 'muted small-note', text: '全自動：対戦カードをランダムで決めます。手動：主催者が参加者を並べた順で対戦カードを決めます（トーナメントは1番と2番、3番と4番…が1回戦で当たります）。どちらも、相手が決まった試合は「対戦する」を押すとその試合の部屋で対戦でき、勝ち負けはデュエルの結果から自動で記録されます。' }));
   showModal({
@@ -109,7 +178,8 @@ async function createTourney(c) {
     for (let i = 0; i < 5 && !code; i++) { const x = newRoomCode(); if (!(await tourneyExists(x))) code = x; }
     if (!code) throw new Error('大会コードを決められませんでした');
     const info = {
-      code, name: c.name.slice(0, 30), format: c.format, progress: c.progress, match: !!c.match, reg: { fmt: c.fmt, reg: 'latest' },
+      code, name: c.name.slice(0, 30), format: c.format, progress: c.progress, match: !!c.match,
+      reg: c.reg, rule: c.rule, speed: c.speed, errata: c.errata, timeLimit: c.timeLimit, matchTime: !!(c.match && c.matchTime),
       owner: me.uid, ownerName: me.name, status: 'entry', players: [], order: [], seed: crypto.getRandomValues(new Uint32Array(1))[0], createdAt: Date.now(), updatedAt: Date.now(),
     };
     await tourneyPublish(code, 'info', info);
@@ -264,11 +334,12 @@ function tourneyScreen() {
     Tourney.gone ? el('button', { class: 'btn small', text: '参加した大会の一覧から消す', onclick: () => { forgetTourney(Tourney.view); closeTourney(); } }) : null);
   const shareUrl = location.protocol.startsWith('http') ? `${location.origin}${location.pathname}#tourney=${t.code}` : null;
   const status = t.status === 'entry' ? '参加受付中' : tourneyFinished(t, Tourney.results) ? '終了' : '開催中';
-  const settings = `${t.format === 'rr' ? '総当たり' : 'トーナメント'}・抽選：${t.progress === 'auto' ? '全自動（ランダム）' : '手動（主催者が決める）'}・${t.match ? 'マッチ戦（2本先取）' : '1デュエル'}・${regLabel(t.reg)}`;
+  const settings = `${t.format === 'rr' ? '総当たり' : 'トーナメント'}・抽選：${t.progress === 'auto' ? '全自動（ランダム）' : '手動（主催者が決める）'}・${t.match ? 'マッチ戦（2本先取）' : '1デュエル'}`;
   return el('div', { class: 'panel duel-card tourney' },
     back,
     el('h2', null, `🏆 ${t.name}`, el('span', { class: 'tourney-status', text: status })),
     el('p', { class: 'muted', text: `${settings}　主催：${t.ownerName}` }),
+    el('p', { class: 'muted tourney-rules-text', text: `ルール：${tourneyRulesText(t)}` }),
     el('div', { class: 'row' },
       el('span', null, '大会コード ', el('span', { class: 'room-code', text: t.code })),
       el('button', { class: 'btn small', text: 'コードをコピー', onclick: () => navigator.clipboard.writeText(t.code).then(() => toast('コピーしました')) }),
@@ -294,7 +365,7 @@ async function playTourneyGame(t, g) {
       await duelCreate(code);
       if (Duel.code !== code || !Duel.t || !Duel.t.room || Duel.t.room.host !== me.uid) throw new Error('対戦の部屋を作れませんでした');
       // 部屋の設定は大会の設定どおり（変えられない）
-      Duel.t.updateRoom({ match: !!t.match, matchTime: false, reg: t.reg, tourney: tour });
+      Duel.t.updateRoom({ ...tourneyRoomPatch(t), tourney: tour });
       toast(`${tourneyName(t, g.b)} が来るのを待っています`);
     } else {
       await joinWhenReady(code, tourneyName(t, g.a));
