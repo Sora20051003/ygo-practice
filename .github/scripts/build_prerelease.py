@@ -49,6 +49,13 @@ LINK_ARROW = {"↙": 0x1, "↓": 0x2, "↘": 0x4, "←": 0x8, "→": 0x20, "↖"
 # EDOPro の発売前の番号（100 + 商品3桁 + 収録3桁、商品の番号はまだ 900 より小さい）と重ならないところを使う
 OCG_PRE_BASE, OCG_PRE_SPAN = 100900000, 100000
 NEW_ART = "（新イラスト）"   # 今あるカードの絵違い（新しいカードではない）
+# 収録リストから足すカードのカテゴリ（名前に含む言葉 → エンジンのカテゴリの番号）。
+# EDOPro がまだ番号を決めていないテーマなので、EDOPro の番号（今は 0x208 まで）と重ならない大きい番号を使う。
+# data/pre-scripts/ の自作スクリプトも同じ番号を使う
+PRE_SETS = {"ピィニャ": 0xFE0}
+# 効果文に書かれたトークン：「名前」（種族・属性・星N・攻／守N）
+TOKEN_RE = re.compile(r"「([^「」]+トークン)」（([^・（）]+族)・(.)・星(\d+)・攻／守(\d+)）")
+TYPE_TOKEN_MONSTER = 0x4011   # モンスター＋通常＋トークン
 
 
 def fetch(url, timeout=120):
@@ -140,7 +147,29 @@ def ocg_card(cid, x, code):
             text = f"【Pスケール：青{sc}／赤{sc}】\n{x['texts'][0]}\n【{head}】\n{text}"
     else:
         return None
-    return [cid, typ, lv, race, attr, atk, df, x["name"], x["ruby"], "", text, code.upper(), 0]
+    return [cid, typ, lv, race, attr, atk, df, x["name"], x["ruby"], "", text, code.upper(), 0, set_of(x["name"])]
+
+
+# 名前からカテゴリの番号（無ければ 0）
+def set_of(name):
+    return next((v for k, v in PRE_SETS.items() if k in name), 0)
+
+
+# 効果文に書かれたトークン（まだどこにも無いもの）の PRE_CARDS の1行
+def token_rows(rows, known, used, by_name):
+    out = []
+    for r in rows:
+        for name, race, attr, lv, force in TOKEN_RE.findall(r[10]):
+            key = re.sub(r"\s", "", name)
+            if key in known or race not in RACES:
+                continue
+            cid = by_name.get(key) or ocg_pre_id(name, used)
+            used.add(cid)
+            known.add(key)
+            a = next((b for b, n in ATTR.items() if n == attr), 0)
+            out.append([cid, TYPE_TOKEN_MONSTER, int(lv), 1 << RACES.index(race), a, int(force), int(force), name, "", "",
+                        f"（{r[7]}などの効果で特殊召喚されるトークン）", r[11], 0, set_of(name)])
+    return out
 
 
 # 収録番号 → 仮の番号（毎日同じになる。重なったら次の番号）
@@ -299,13 +328,17 @@ def main():
             pre_names[cid] = x["name"]
             cards.append(row)
             added += 1
-    print(f"収録リストから足したカード {added}枚")
+    tokens = token_rows([c for c in cards if c[0] in pre_names], known, used, by_name)
+    for t in tokens:
+        pre_names[t[0]] = t[7]
+    cards += tokens
+    print(f"収録リストから足したカード {added}枚・トークン {len(tokens)}種類")
     cards.sort()
     if not cards and not pre_map:
         print("発売前のカードがありませんでした")
     js = (
         "// 発売前（情報が出ている）のカード（GitHub Actions が毎日作り直す .github/scripts/build_prerelease.py。手で書き換えない）\n"
-        "// PRE_CARDS：[番号, 種類, レベル, 種族, 属性, 攻撃力, 守備力, 名前, 読み, 英語名, 効果文, 収録（EDOPro のデータの名前）, 日本語が無い(1)]\n"
+        "// PRE_CARDS：[番号, 種類, レベル, 種族, 属性, 攻撃力, 守備力, 名前, 読み, 英語名, 効果文, 収録（EDOPro のデータの名前）, 日本語が無い(1), カテゴリ（収録リストから足したカードだけ）]\n"
         "// PRE_MAP：アプリのカードデータの仮の番号 → EDOPro の発売前のデータの番号（効果の処理に使う）\n"
         "// PRE_NAMES：収録リストから足したカードの仮の番号 → 名前（正式なデータが来て消えたら、保存したデッキを名前で置き換える）\n"
         f"const PRE_CARDS = {json.dumps(cards, ensure_ascii=False, separators=(',', ':'))};\n"

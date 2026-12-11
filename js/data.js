@@ -109,11 +109,11 @@ function withPreCards(cards) {
   if (typeof PRE_CARDS === 'undefined' || !PRE_CARDS.length) return cards;
   const ids = new Set(cards.map(c => c.id)), names = new Set(cards.map(c => normalizeText(c.name)));
   const add = [];
-  for (const [id, type, lv, race, attr, atk, def, name, ruby, en, text, set, noJp] of PRE_CARDS) {
+  for (const [id, type, lv, race, attr, atk, def, name, ruby, en, text, set, noJp, setcode] of PRE_CARDS) {
     if (ids.has(id) || names.has(normalizeText(name))) continue;
     const c = {
       id, cid: 0, name, noJp: !!noJp, md: false, ruby: ruby || '', en: en || '', type, atk, def,
-      level: lv & 0xff, ls: (lv >>> 24) & 0xff, rs: (lv >>> 16) & 0xff, race, setcode: 0, attr,
+      level: lv & 0xff, ls: (lv >>> 24) & 0xff, rs: (lv >>> 16) & 0xff, race, setcode: setcode || 0, attr,
       desc: noJp ? text : '', pdesc: '', pre: set,   // pre：発売前（収録予定のパックの記号）
     };
     if (!noJp) { c.jaText = text; c.tkey = normalizeText(text); }

@@ -47,6 +47,22 @@ async function idbScript(name) {
   try { return await idbGet('script:' + name); } catch { return null; }
 }
 // スクリプトを1つ取る（ブラウザに1日保存）。無ければ null
+// このアプリで書いたスクリプト（EDOPro にまだ無い発売前のカード、data/pre-scripts/）。
+// 直したらすぐ反映させたいので、ブラウザに保存せず毎回読む（無いカードは 404 ですぐ終わる）
+async function fetchOwnScript(name) {
+  try {
+    const r = await fetch(`data/pre-scripts/${name}`, { cache: 'no-cache' });
+    return r.ok ? await r.text() : null;
+  } catch { return null; }
+}
+// このアプリで書いたスクリプトの「--str番号:文」の行（aux.Stringid(id,番号) の文）。
+// EDO_STRS はあとから読み込まれて置き換わることがあるので、別に持つ
+const OWN_STRS = {};
+function addOwnStrings(code, text) {
+  const strs = [];
+  for (const m of text.matchAll(/^--str(\d+):(.+)$/gm)) strs[+m[1]] = m[2].trim();
+  if (strs.length) OWN_STRS[code] = strs;
+}
 async function fetchScript(name, path) {
   const saved = await idbScript(name);
   if (saved && Date.now() - saved.t < SCRIPT_TTL) return saved.text;
@@ -201,6 +217,8 @@ async function loadCardScripts(codes, onStatus, errata = 'post', quiet = false) 
       if (text) break;
       text = (await fetchScript(`c${alt}.lua`, `official/c${alt}.lua`)) || (await fetchScript(`c${alt}.lua`, `pre-release/c${alt}.lua`));
     }
+    // EDOPro にまだ無い発売前のカード：このアプリで書いたスクリプト（data/pre-scripts/）。効果の説明は「--str番号:文」の行に書いてある
+    if (!text) { text = await fetchOwnScript(name); if (text) addOwnStrings(code, text); }
     Engine.scripts.set(name, text || '');
     onStatus && onStatus(`カードの効果を読み込み中…（${++done}／${want.length}）`);
     // 別のスクリプトの読み込み（Duel.LoadScript / Duel.LoadCardScript）
@@ -209,7 +227,7 @@ async function loadCardScripts(codes, onStatus, errata = 'post', quiet = false) 
       if (Engine.scripts.has(n)) continue;
       const cm = n.match(/^c(\d+)\.lua$/);
       if (cm) await one(+cm[1]);
-      else { Engine.scripts.set(n, ''); const t = (await fetchScript(n, n)) || (await fetchScript(n, `unofficial/${n}`)); Engine.scripts.set(n, t || ''); }
+      else { Engine.scripts.set(n, ''); const t = (await fetchScript(n, n)) || (await fetchScript(n, `unofficial/${n}`)) || (await fetchOwnScript(n)); Engine.scripts.set(n, t || ''); }
     }
   };
   // 同時に取りすぎないよう 8 件ずつ
@@ -379,6 +397,7 @@ function descText(desc) {
     if (c && c.custom) return (c.jaStrs || [])[idx] || `「${c.name}」の効果${idx + 1}`;   // オリジナルカード
     if (c && c.anime) return (c.strs || [])[idx] || `「${c.name}」の効果${idx + 1}`;   // アニメのカード（説明は英語）
     // EDOPro の番号順の説明があればそれを使う（YGOPro 用の日本語の説明は番号の並びが違うことが多く、別の効果の説明になってしまう）
+    if (OWN_STRS[code] && OWN_STRS[code][idx]) return OWN_STRS[code][idx];   // このアプリで書いたスクリプトのカード
     const s = typeof EDO_STRS !== 'undefined' ? (EDO_STRS[code] || [])[idx] : (c && c.jaStrs && c.jaStrs[idx]);
     return s || `「${cardName(code)}」の効果${idx + 1}`;
   }
@@ -768,7 +787,7 @@ class AutoDuel {
         this.justMoved.add(`${m.to.controller}-${m.to.location}-c${code}`);   // 手札などは位置の番号がずれるので、カードの種類でも覚える
         this.events.push({ t: 'move', code, from: { con: m.from.controller, loc: m.from.location, seq: m.from.sequence }, to: { con: m.to.controller, loc: m.to.location, seq: m.to.sequence }, faceUp: !!(m.to.position & 5), reason: m.reason || 0 });
         const secret = m.to.controller !== this.me && !(m.to.position & 5) && (m.to.location & (LOC.ONFIELD_ALL | LOC.HAND | LOC.DECK));   // 相手が裏向きにしたカードは名前を伏せる
-        this.addLog(m.from.location ? `${secret ? 'カード' : cardName(code)}：${placeText(m.from.controller, m.from.location, m.from.sequence)} → ${placeText(m.to.controller, m.to.location, m.to.sequence)}` : `${secret ? 'カード' : cardName(code)}を${placeText(m.to.controller, m.to.location, m.to.sequence)}に置いた${SPEED_FIELDS.has(code) ? "（ライディングデュエルのルール）" : "（練習の操作）"}`);
+        this.addLog(m.from.location ? `${secret ? 'カード' : cardName(code)}：${placeText(m.from.controller, m.from.location, m.from.sequence)} → ${placeText(m.to.controller, m.to.location, m.to.sequence)}` : `${secret ? 'カード' : cardName(code)}を${placeText(m.to.controller, m.to.location, m.to.sequence)}に置いた${SPEED_FIELDS.has(code) ? "（ライディングデュエルのルール）" : tokenCode(code) ? "" : "（練習の操作）"}`);
         break;
       }
       case MSG.DAMAGE: this.addLog(`${m.player === this.me ? '自分' : '相手'}に ${m.amount} ダメージ`); this.events.push({ t: 'damage', player: m.player, amount: m.amount, battle: !!this.attacking }); break;
@@ -823,6 +842,9 @@ class AutoDuel {
     return out;
   }
 }
+
+// トークンか（効果で作られたトークンは、どこからでもなく場に出るが、練習の操作ではない）
+const tokenCode = code => { const c = DB.byId.get(code); return !!(c && isToken(c)); };
 
 // カードの情報（ocgcore 用）
 // アプリのカードデータの仮の番号に対応する、EDOPro の番号（発売前のデータの番号 PRE_MAP・正式な番号 IMG_IDS）
