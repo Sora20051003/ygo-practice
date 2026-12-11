@@ -991,6 +991,19 @@ function cpuPlayBattle(m, duel) {
   return { type: RES.SELECT_BATTLECMD, action: m.to_m2 ? BATTLE.TO_M2 : BATTLE.TO_EP, index: null };
 }
 
+// 先読みの中で、CPU が自分のターンに発動する効果（チェーンの確認の何番目か）。発動しないなら null。
+// 手札誘発（相手への妨害用）と、今のチェーンにもう乗っているカードは選ばない
+function cpuOwnTurnChainIndex(m, duel) {
+  const cpu = 1 - duel.me;
+  const inChain = c => duel.chain.some(l => l.code === c.code && l.con === c.controller && l.loc === c.location && l.seq === c.sequence);
+  // 何でも発動させると、伏せた魔法・罠を自分の効果へのチェーンで使ってしまうなど、損な発動が混ざって読みが悪くなる。
+  // 試した結果、チェーンが空のとき（何かが起きた直後）の、モンスターの効果だけにしたのがいちばん良かった
+  if (duel.chain.length) return null;
+  const isMonsterEffect = c => { const d = DB.byId.get(c.code); return d && isMonster(d) && !(c.location & LOC.SZONE); };
+  const i = m.selects.findIndex(c => c.controller === cpu && c.code !== TOOL_CODE && !(c.location === LOC.HAND && isHandTrap(c.code)) && !inChain(c) && isMonsterEffect(c));
+  return i >= 0 ? i : null;
+}
+
 function cpuAnswer(m, duel) {
   const me = duel.me;            // 練習する人（CPU から見た相手）
   const rnd = duel.rng;
@@ -1024,7 +1037,10 @@ function cpuAnswer(m, duel) {
       // 先読み：発動する／しない、どれを発動するかを試して、いちばん得になるものを選ぶ（先読みの中では簡単に決める）
       if (!duel.noThink && !duel.probing) { const best = cpuChainThink(m, duel); if (best) return best; }
       if (m.forced) return { type: RES.SELECT_CHAIN, index: 0 };
-      if (duel.noThink) return { type: RES.SELECT_CHAIN, index: null };   // 先読みの中では温存する（読みがぶれないように）
+      // 先読みの中：CPU の自分のターンは、自分のカードの任意の効果（手札誘発以外）を発動する。
+      // 実際の対戦では発動しているので、複製の中で発動しないと展開の読みが実際とずれる（破械の「破壊して特殊召喚」など）。
+      // 相手のターンは温存する（読みがぶれないように）
+      if (duel.noThink) return { type: RES.SELECT_CHAIN, index: duel.turnPlayer !== me ? cpuOwnTurnChainIndex(m, duel) : null };
       // 先読みできないとき：相手（練習する人）が発動したものへの妨害としてだけ使う
       if (duel.chain.length && duel.chain[duel.chain.length - 1].con === me) return { type: RES.SELECT_CHAIN, index: Math.floor(rnd() * m.selects.length) };
       return { type: RES.SELECT_CHAIN, index: null };
@@ -1320,6 +1336,7 @@ function cpuFindPlanned(m, id) {
 // いちばん良い最終盤面になった手順をまるごと予定にして、その順に打つ（妨害されて予定の手が打てなくなったら考え直す）
 const PLAN_TIME = 8000, PLAN_WIDTH = 4, PLAN_MAXCANDS = 10, PLAN_DEPTH = 12, PLAN_ROLLOUT_STEPS = 300;
 const PLAN_MIN_GAIN = 0.5;                       // 何もしないより、これだけ良くならなければ動かない
+const PLAN_TURN_TIME = 12000, PLAN_SHORT_TIME = 1500;   // 1ターンに考える時間の合計の目安・それを使い切ったあとに1回で考える時間
 const INTERRUPT_VALUE = 6, RESIST_VALUE = 3;     // 相手ターンに使える妨害1つ・耐性のあるモンスター1体の価値
 const RESIST_WORDS = ['効果を受けない', '対象にならない', '破壊されない'];
 const resistCache = new Map();
@@ -1397,6 +1414,14 @@ function cpuPlanIdle(m, duel, fallback) {
     if (res) { plan.steps.shift(); return res; }
   }
   duel.cpuPlan = null;
+  // 1ターンに考える時間の合計（PLAN_TURN_TIME）を使い切ったら、そのあとは短く考える（CPU のターンが長くなりすぎないように）
+  const spent = duel.cpuPlanSpent && duel.cpuPlanSpent.turn === duel.turn ? duel.cpuPlanSpent : (duel.cpuPlanSpent = { turn: duel.turn, ms: 0 });
+  const budget = Math.min(PLAN_TIME, Math.max(PLAN_SHORT_TIME, PLAN_TURN_TIME - spent.ms));
+  const started = performance.now();
+  try { return cpuPlanSearch(m, duel, fallback, budget); } finally { spent.ms += performance.now() - started; }
+}
+// 手順の候補を広げて、最終盤面がいちばん良い手順を探す（budget ミリ秒まで）
+function cpuPlanSearch(m, duel, fallback, budget) {
   const first = cpuCandidates(m, 'idle');
   if (!first.length) return fallback();
   const t0 = performance.now(), cpu = 1 - duel.me;
@@ -1408,7 +1433,7 @@ function cpuPlanIdle(m, duel, fallback) {
   if (!base) return null;
   let best = null;
   let level = first.slice(0, PLAN_MAXCANDS).map(c => [c]);
-  const timeUp = () => performance.now() - t0 > PLAN_TIME;   // 考えすぎない（画面が止まらないように）
+  const timeUp = () => performance.now() - t0 > budget;   // 考えすぎない（画面が止まらないように）
   for (let depth = 1; depth <= PLAN_DEPTH && level.length && !timeUp(); depth++) {
     const evaluated = [];
     for (const path of level) {
@@ -1534,6 +1559,7 @@ const LASTING_TRAPS = new Set(['増殖するG', 'ドロール＆ロックバー�
 const DISRUPT_TIME = 4000, DISRUPT_STEPS = 200, DISRUPT_MAX_LATER = 2, LASTING_VALUE = 3;
 const DISRUPT_WIDTH = 2, DISRUPT_DEPTH = 8, DISRUPT_MAXCANDS = 6;   // 相手の展開の予測：良い手順を何本残すか・何手先まで・1つの場面で試す手の数
 const DISRUPT_MIN_GAIN = 0.8;   // 撃つ・あとで撃つのが、撃たないよりこれだけ良くなければ温存する
+const DISRUPT_DECK_VALUE = 3.5;   // 相手がデッキから引き出したカード1枚の価値（手札1枚より高い：たいてい展開の続きにつながる）
 // 手札のカードの番号ごとの枚数
 function handCounts(hand) {
   const counts = new Map();
@@ -1546,6 +1572,16 @@ function oppVisibleCands(p, t, hidden) {
   const isVisible = c => c.location !== LOC.HAND || (inHand.get(c.code) || 0) > (hidden.get(c.code) || 0);
   return cpuCandidates(p, 'idle').filter(c => isVisible(p[c.id.list][c.res.index]));
 }
+// 予測の中の相手が、自分のターンのチェーンの確認で発動する効果（何番目か）。発動しないなら null。
+// CPU の先読み（cpuOwnTurnChainIndex）と同じく、チェーンが空のときのモンスターの効果だけ。手札にあったカード（見えていない）と手札誘発は使わない
+function oppVisibleChainIndex(p, t, hidden) {
+  if (t.turnPlayer !== t.me || t.chain.length) return null;
+  const inHand = handCounts(t.query()[t.me].hand);
+  const isVisible = c => c.location !== LOC.HAND || (inHand.get(c.code) || 0) > (hidden.get(c.code) || 0);
+  const isMonsterEffect = c => { const d = DB.byId.get(c.code); return d && isMonster(d) && !(c.location & LOC.SZONE); };
+  const i = (p.selects || []).findIndex(c => c.controller === t.me && c.code !== TOOL_CODE && isVisible(c) && !(c.location === LOC.HAND && isHandTrap(c.code)) && isMonsterEffect(c));
+  return i >= 0 ? i : null;
+}
 // 今のチェーンの確認に index で答え、相手（練習する人）に手順 path を打たせて、そこで展開をやめたときの盤面の点数（CPU から見て）。
 // fire：{ code, at } なら、撃たずに待って、そのカードを at 回目に撃てる場面で撃つ。seen：あとで撃てた場面の数。
 // next：手順を打ち終えた場面で、相手が次に打てる手（見えているカードだけ）。done：手順を最後まで打てたか
@@ -1554,6 +1590,7 @@ function cpuOppLine(ctx, index, fire, path) {
   try {
     t = cpuClone(ctx.duel, ctx.hist, ctx.cpu);
     if (!t || t.pending.type !== MSG.SELECT_CHAIN) return null;
+    t.simHidden = ctx.hidden;   // 相手の展開の途中の効果を、見えているカードだけで発動させる（humanSimAnswer）
     t.stopAtCpu = true;
     t.respond({ type: RES.SELECT_CHAIN, index });
     let k = 0, seen = 0, fired = false, next = [];
@@ -1578,7 +1615,9 @@ function cpuOppLine(ctx, index, fire, path) {
       t.stopAtCpu = true;
       t.respond(res);
     }
-    return { path, score: cpuScore(t, ctx.cpu, 'opp'), seen, next, done: k >= path.length };
+    // 相手がデッキから引き出したカード（特殊召喚・サーチ・墓地へ送るなど）は、相手が得たものとして引く
+    const pulled = Math.max(0, ctx.oppDeck0 - t.query()[t.me].deck.length);
+    return { path, score: cpuScore(t, ctx.cpu, 'opp') - pulled * DISRUPT_DECK_VALUE, seen, next, done: k >= path.length };
   } catch (e) { return null; }   // 試せない選び方は使わない
   finally { if (t && t.h) Engine.lib.destroyDuel(t.h); }
 }
@@ -1616,7 +1655,8 @@ function cpuDisruptChoice(m, duel) {
       if (!m.forced) return pass();
     }
   } else duel.cpuDisruptPlan = null;
-  const ctx = { duel, cpu, hist: duel.history(), turn: duel.turn, hidden: handCounts(duel.query()[duel.me].hand) };
+  const mine = duel.query()[duel.me];
+  const ctx = { duel, cpu, hist: duel.history(), turn: duel.turn, hidden: handCounts(mine.hand), oppDeck0: mine.deck.length };
   // 考える時間（DISRUPT_TIME）を、比べる選び方（撃たない・それぞれ撃つ・あとで撃つ）に分ける
   const options = m.selects.filter(c => c.code !== TOOL_CODE).length + (m.forced ? 0 : 1 + DISRUPT_MAX_LATER);
   const slice = DISRUPT_TIME / Math.max(1, options);
@@ -1757,6 +1797,8 @@ function humanSimAnswer(m, t) {
     case MSG.SELECT_CHAIN: {
       const i = (m.selects || []).findIndex(c => t.knownSets && t.knownSets.has(locKey(c.controller, c.location, c.sequence)));
       if (i >= 0) return { type: RES.SELECT_CHAIN, index: i };
+      // 妨害の判断のための予測（simHidden がある）：相手の展開の途中で発動できる効果（特殊召喚したときの効果など）も発動する
+      if (t.simHidden && !m.forced) { const j = oppVisibleChainIndex(m, t, t.simHidden); if (j != null) return { type: RES.SELECT_CHAIN, index: j }; }
       return skippable(m, t) || { type: RES.SELECT_CHAIN, index: m.forced ? 0 : null };
     }
     case MSG.SELECT_CARD: {
@@ -1822,7 +1864,9 @@ function cpuScore(t, cpu, chain = false) {
     let v = 0;
     for (const c of s.m) v += monVal(c);
     for (const c of s.s) if (c && c.code) v += 3;
-    v += s.hand.filter(c => c && c.code).length * 2.2;
+    // 相手のターンの妨害の判断（'opp'）では、相手（練習する人）の手札は数えない（中身を見ない約束なので、予測の中で使い道が分からない。
+    // 手札が減ったのを相手の損と数えると、展開のために手札を使う動きを止めないほうが得に見えてしまう）
+    if (!(chain === 'opp' && p === you)) v += s.hand.filter(c => c && c.code).length * 2.2;
     // 手札誘発は手札にあるほうが強い（自分のターンに使わないように）。チェーンの判断でも、むだ撃ちしないよう少し残す価値を見る
     // 相手のターンの妨害の判断（'opp'）では、持っている価値を小さく見る（このターンに撃たないと、次は CPU のターンで使えない）
     if (p === cpu) v += s.hand.filter(c => c && c.code && isHandTrap(c.code)).length * (chain === 'opp' ? 0.5 : chain ? 2 : 4);
