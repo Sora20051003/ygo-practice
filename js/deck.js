@@ -19,6 +19,8 @@ const Decks = {
     }
     if (!this.list.length) this.list.push(this.blank('新しいデッキ'));
     if (!this.get(this.currentId)) this.currentId = this.list[0].id;
+    // 発売前に仮の番号で入れたカードが正式なデータになっていたら、番号を置き換えて保存し直す
+    if (typeof migratePreIds === 'function' && migratePreIds(this.list)) this.save();
   },
   save() {
     store.set('ygo.decks', this.list);

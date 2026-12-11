@@ -122,6 +122,23 @@ function withPreCards(cards) {
   return add.length ? [...cards, ...add] : cards;
 }
 
+// 収録リストから足した発売前のカード（仮の番号、PRE_NAMES）は、正式なデータが来るとその番号では無くなる。
+// 保存したデッキのその番号を、同じ名前のカードの番号に置き換える（デッキからカードが消えないように）。置き換えたら true
+function migratePreIds(decks) {
+  if (typeof PRE_NAMES === 'undefined' || !DB.byId || !DB.byId.size) return false;
+  const byKey = new Map(DB.cards.filter(c => !isToken(c)).map(c => [normalizeText(c.name), c.id]));
+  let changed = false;
+  const swap = id => {
+    if (DB.byId.has(id) || !PRE_NAMES[id]) return id;
+    const now = byKey.get(normalizeText(PRE_NAMES[id]));
+    if (!now) return id;
+    changed = true;
+    return now;
+  };
+  for (const d of decks) for (const k of ['main', 'extra', 'side']) if (Array.isArray(d[k])) d[k] = d[k].map(swap);
+  return changed;
+}
+
 // 特別なカード（売られていないが実在するカード。カードデータに無いので、ここで足す）
 // デコピン：KONAMI が大谷翔平選手に贈ったカード（2025年6月に本人が紹介）。光属性・レベル1・獣族の通常モンスター、攻撃力・守備力50
 const SPECIAL_CARDS = [
