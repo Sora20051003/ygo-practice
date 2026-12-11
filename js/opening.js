@@ -845,9 +845,13 @@ function openOpeningRate() {
       const bar = (label, v, cls) => el('div', { class: 'op-bar' }, el('span', { text: label }), el('div', { class: 'op-track' }, el('div', { class: 'op-fill ' + cls, style: `width:${(v * 100).toFixed(2)}%` })), el('b', { text: pct(v) }));
       return el('div', { class: 'op-res-col' },
         el('h4', { text: title }),
-        el('div', { class: 'muted', text: '実質初動率' }), el('div', { class: 'op-big', text: pct(real) }),
-        rn && R.hasDraw ? el('div', { class: 'op-nodraw' }, 'ドロー誘発を除くと ', el('b', { text: pct(rn.real / rn.iters) })) : null, el('div', { class: 'muted small-note', text: `誤差 ±${pct(1.96 * se, 2)}` }),
-        bar('初動率', raw, 'f1'), bar('召喚権を考慮', nsok, 'f2'), bar('実質初動率', real, 'f3'),
+        // 純粋な初動率（相手の誘発なし・召喚権は考える）と実質初動率を並べる：誘発でどれだけ落ちるかが一目で分かるように
+        el('div', { class: 'op-bigs' },
+          el('div', {}, el('div', { class: 'muted', text: '純粋な初動率（相手の誘発なし）' }), el('div', { class: 'op-big', text: pct(nsok) })),
+          el('div', {}, el('div', { class: 'muted', text: '実質初動率' }), el('div', { class: 'op-big', text: pct(real) }),
+            rn && R.hasDraw ? el('div', { class: 'op-nodraw' }, 'ドロー誘発を除くと ', el('b', { text: pct(rn.real / rn.iters) })) : null)),
+        el('div', { class: 'muted small-note', text: `誤差 ±${pct(1.96 * se, 2)}` }),
+        bar('初動率（召喚権を考えない）', raw, 'f1'), bar('純粋な初動率', nsok, 'f2'), bar('実質初動率', real, 'f3'),
         // 貫通率：初動がある手札の中で、相手が止める誘発を必ず撃ってきても展開を続けられる率
         el('div', { class: 'op-pierce' },
           el('div', { class: 'op-pierce-head' }, el('b', { text: '貫通率' }), el('span', { class: 'muted', text: '（初動を止められても、ほかの初動で展開を続けられる率）' })),
@@ -910,7 +914,7 @@ function openOpeningRate() {
     el('details', { class: 'op-about' }, el('summary', { text: '計算のしかた' }),
       el('ul', {},
         el('li', { text: '初動率：初動のカード、または組み合わせ初動がそろっている手札の割合（召喚権は考えない）。' }),
-        el('li', { text: '召喚権を考慮：通常召喚1回で始められる初動がある割合。' }),
+        el('li', { text: '純粋な初動率：相手の手札誘発を考えずに、通常召喚1回で始められる初動がある割合。' }),
         el('li', { text: '実質初動率：相手にもデッキから手札を配り、止められずに展開できた割合（「環境の使用率から」では、毎回ランクマッチなどのデッキを1つ選んで相手のデッキにします）。初動を優先度の順に使い、相手は止められる誘発があれば撃ち（ケアされないものから）、自分はケア札があれば無効にします。止められた初動のカードと召喚権は失い、残りで次の初動を試します。' }),
         el('li', { text: 'マストカウンター：相手は手札誘発を、手札の中で一番展開が伸びる初動（自動判別で、デッキからいちばん多くカードを動かせた初動）に使います。「単独で展開しきれる」初動には必ず使います。展開しきれない初動（チェックを外したもの。最初はデッキから1枚しか動かせない初動）には、もっと強い初動が手札に残っているあいだは使わずに温存します（その初動は通りますが展開しきったとは数えず、カードと召喚権は使ったものとして、強い初動を止めに来ます）。' }),
         el('li', { text: '貫通率：初動がある手札で、相手が「止める誘発」を1枚（2枚）持っていて、止められる初動には必ず撃ってくるとしたときに、展開を続けられる割合。止められた初動のカードと召喚権は失い、残りの初動で動きます。誘発ケアは、その初動を止める誘発のどれかをケアできるカードなら使います。' }),

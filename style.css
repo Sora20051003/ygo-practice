@@ -1864,6 +1864,8 @@ details.multi.has-ex > summary { color: var(--danger); }
 .op-res-col { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
 .op-res-col h4 { margin: 0 0 6px; }
 .op-big { font-size: 34px; font-weight: 700; line-height: 1.1; }
+/* 純粋な初動率と実質初動率を横に並べる（狭い画面では折り返す） */
+.op-bigs { display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .op-bar { display: grid; grid-template-columns: 7.5em 1fr 4em; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
 .op-bar b { text-align: right; }
 .op-track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
