@@ -1946,3 +1946,4 @@ details.multi.has-ex > summary { color: var(--danger); }
 @media (prefers-reduced-motion: reduce) {
   #view-board.think-me #my-lp, #view-board.think-opp #opp-bar, .think-flash, .think-spin { animation: none !important; }
 }
+.tourney-preview { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--line); background: var(--panel-2); font-size: 14px; }

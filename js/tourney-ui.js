@@ -92,11 +92,11 @@ function openCreateTourney() {
   const body = el('div', { class: 'stack' },
     el('label', { class: 'auth-field' }, '大会の名前', nameIn),
     el('div', null, el('label', { class: 'muted', text: '形式' }), seg('format', [['se', 'トーナメント'], ['rr', '総当たり']])),
-    el('div', null, el('label', { class: 'muted', text: '進め方' }), seg('progress', [['auto', '全自動'], ['manual', '手動（主催者が試合を始める）']])),
+    el('div', null, el('label', { class: 'muted', text: '対戦カードの抽選' }), seg('progress', [['auto', '全自動（ランダム）'], ['manual', '手動（主催者が決める）']])),
     el('div', null, el('label', { class: 'muted', text: '試合' }), seg('match', [[false, '1デュエル'], [true, 'マッチ戦（2本先取）']])),
     el('div', null, el('label', { class: 'muted', text: '禁止・制限（最新のリスト）' }), seg('fmt', Object.keys(FORMATS).map(k => [k, FORMATS[k].label]))),
     el('label', { class: 'check' }, joinBox, ' 自分も参加する'),
-    el('p', { class: 'muted small-note', text: '全自動：参加者がそれぞれ「対戦する」を押すと、その試合の部屋で対戦し、終わると結果が記録されて次の試合が出ます。手動：主催者が「試合を始める」を押した試合から対戦できます（進める順番を主催者が決めます）。どちらも勝ち負けはデュエルの結果から自動で記録されます。' }));
+    el('p', { class: 'muted small-note', text: '全自動：対戦カードをランダムで決めます。手動：主催者が参加者を並べた順で対戦カードを決めます（トーナメントは1番と2番、3番と4番…が1回戦で当たります）。どちらも、相手が決まった試合は「対戦する」を押すとその試合の部屋で対戦でき、勝ち負けはデュエルの結果から自動で記録されます。' }));
   showModal({
     title: '🏆 大会を作る', body,
     buttons: [{ label: '作る', primary: true, onClick: () => { createTourney({ ...choice, name: nameIn.value.trim() || '大会', join: joinBox.checked }); } }, { label: 'やめる', onClick: () => {} }],
@@ -110,7 +110,7 @@ async function createTourney(c) {
     if (!code) throw new Error('大会コードを決められませんでした');
     const info = {
       code, name: c.name.slice(0, 30), format: c.format, progress: c.progress, match: !!c.match, reg: { fmt: c.fmt, reg: 'latest' },
-      owner: me.uid, ownerName: me.name, status: 'entry', players: [], order: [], started: {}, seed: crypto.getRandomValues(new Uint32Array(1))[0], createdAt: Date.now(), updatedAt: Date.now(),
+      owner: me.uid, ownerName: me.name, status: 'entry', players: [], order: [], seed: crypto.getRandomValues(new Uint32Array(1))[0], createdAt: Date.now(), updatedAt: Date.now(),
     };
     await tourneyPublish(code, 'info', info);
     if (c.join) await tourneyPublish(code, 'entry/' + me.uid, { name: me.name, at: Date.now() });
@@ -145,22 +145,34 @@ function entryView(t) {
     el('h3', { text: `参加者（${list.length} / ${TOURNEY_MAX}人）` }),
     list.length ? el('ol', { class: 'tourney-entries' }, list.map((p, i) => el('li', null,
       el('span', { text: p.name + (p.uid === me.uid ? '（あなた）' : '') + (p.uid === t.owner ? '・主催' : '') }),
-      owner && t.format === 'se' ? el('span', { class: 'row tourney-move' },
-        el('button', { class: 'btn small', text: '▲', title: '上へ（シードを上げる）', disabled: i === 0, onclick: () => moveTo(i, -1) }),
+      owner && t.progress === 'manual' ? el('span', { class: 'row tourney-move' },
+        el('button', { class: 'btn small', text: '▲', title: '上へ', disabled: i === 0, onclick: () => moveTo(i, -1) }),
         el('button', { class: 'btn small', text: '▼', title: '下へ', disabled: i === list.length - 1, onclick: () => moveTo(i, 1) })) : null,
       owner ? el('button', { class: 'btn small', text: '外す', onclick: () => tourneyPublish(t.code, 'entry/' + p.uid, null) }) : null))) : el('p', { class: 'muted', text: 'まだだれもいません' }),
+    t.progress === 'manual' && list.length >= TOURNEY_MIN ? pairingPreview(t, list) : null,
     joined ? el('button', { class: 'btn', text: '参加を取り消す', onclick: () => tourneyPublish(t.code, 'entry/' + me.uid, null) })
       : el('button', { class: 'btn primary', text: full ? '満員です' : '参加する', disabled: full, onclick: () => tourneyPublish(t.code, 'entry/' + me.uid, { name: me.name, at: Date.now() }) }),
     owner ? el('div', { class: 'stack' },
-      t.format === 'se' ? el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: !!t.manualSeed, onchange: e => updateInfo({ manualSeed: e.target.checked }) }), ' シードを上の並び順で決める（オフならランダム）') : null,
       el('button', { class: 'btn primary', text: `大会を始める（${list.length}人）`, disabled: list.length < TOURNEY_MIN, onclick: () => startTourney(list) }),
       el('p', { class: 'muted small-note', text: '始めると参加の受付は締め切られます。' }))
       : el('p', { class: 'muted', text: `主催者（${t.ownerName}）が始めるのを待っています。` }));
 }
+// 手動：今の並び順で決まる対戦カードの見本（トーナメントは1回戦、総当たりは第1回戦）
+function pairingPreview(t, list) {
+  const players = list.slice(0, TOURNEY_MAX).map(p => ({ uid: p.uid, name: p.name }));
+  const tmp = { ...t, players, status: 'running' };
+  const name = uid => (uid ? tourneyName(tmp, uid) : '（不戦勝）');
+  const games = t.format === 'se' ? seBracket(tmp, {}).rounds[0] : rrRounds(players)[0];
+  return el('div', { class: 'tourney-preview' },
+    el('b', { text: t.format === 'se' ? 'この並びの1回戦' : 'この並びの第1回戦' }),
+    games.map(g => el('div', { class: 'muted', text: `${name(g.a)} vs ${name(g.b)}` })),
+    t.format === 'rr' ? el('p', { class: 'muted small-note', text: '総当たりは全員と1回ずつ当たります。並び順で、各回戦で誰と当たるかが決まります。' }) : null);
+}
 function startTourney(list) {
   const t = Tourney.info;
   const players = list.slice(0, TOURNEY_MAX).map(p => ({ uid: p.uid, name: p.name }));
-  const ordered = t.format === 'se' && t.manualSeed ? players : tourneyShuffle(players, t.seed);
+  // 手動：主催者が並べた順のまま（この順で対戦カードが決まる）。全自動：ランダムに並べ替える
+  const ordered = t.progress === 'manual' ? players : tourneyShuffle(players, t.seed);
   updateInfo({ status: 'running', players: ordered, startedAt: Date.now() });
 }
 
@@ -187,8 +199,7 @@ function myNextView(t, res, uid) {
     const label = gameLabel(t, g);
     return el('div', { class: 'row between tourney-next-row' },
       el('span', null, el('b', { text: `vs ${tourneyName(t, opp)}` }), el('span', { class: 'muted', text: `　${label}${g.attempt ? `（再試合${g.attempt}回目）` : ''}` })),
-      g.started ? el('button', { class: 'btn primary', text: '⚔ 対戦する', disabled: Tourney.playing, onclick: () => playTourneyGame(t, g) })
-        : el('span', { class: 'muted', text: '主催者が試合を始めるのを待っています' }));
+      el('button', { class: 'btn primary', text: '⚔ 対戦する', disabled: Tourney.playing, onclick: () => playTourneyGame(t, g) }));
   }));
 }
 const gameLabel = (t, g) => (t.format === 'rr' ? `第${g.round}回戦` : seRoundName(g.round, Math.ceil(Math.log2(Math.max(2, t.players.length)))));
@@ -213,26 +224,7 @@ function ownerResultButtons(t, g) {
   return el('details', { class: 'tourney-fix' }, el('summary', { text: g.res ? '結果を直す' : '結果を入力（不戦勝など）' }), box);
 }
 
-// 手動の大会：主催者が試合を始める（始めた試合だけ、2人が「対戦する」を押せる）
-function startGames(ids) {
-  const started = { ...(Tourney.info.started || {}) };
-  for (const id of ids) started[id] = true;
-  updateInfo({ started });
-}
-const canStart = (t, g) => t.progress === 'manual' && isTourneyOwner() && !!g && g.ready && !g.started;
-function ownerStartButton(t, g) {
-  if (!canStart(t, g)) return null;
-  return el('button', { class: 'btn small primary', text: '▶ 試合を始める', onclick: () => startGames([g.id]) });
-}
-// まだ結果がない試合の状態（手動の大会は、始まっているかどうかも出す）
-function pendingText(t, g) {
-  if (!g || !g.ready) return '未対戦';
-  if (t.progress !== 'manual') return '未対戦';
-  return g.started ? '対戦できます' : 'まだ始まっていません';
-}
-
 function rrView(t, res) {
-  const state = new Map(tourneyGames(t, res).map(g => [g.id, g]));
   const rows = rrStandings(t, res);
   const table = el('table', { class: 'tourney-table' },
     el('thead', null, el('tr', null, ['順位', '名前', '勝', '分', '負', '勝ち点', t.match ? '取った差' : '差'].map((h, i) => el('th', { class: i === 1 ? '' : 'num', text: h })))),
@@ -242,22 +234,15 @@ function rrView(t, res) {
   return el('div', { class: 'stack' },
     el('h3', { text: '順位表' }), el('div', { class: 'scroll' }, table),
     el('h3', { text: '対戦表' }),
-    rounds.map((games, i) => {
-      const startable = games.map(g0 => state.get(g0.id)).filter(g => canStart(t, g));
-      return el('div', { class: 'tourney-round' },
-        el('div', { class: 'row' }, el('b', { text: `第${i + 1}回戦` }),
-          startable.length > 1 ? el('button', { class: 'btn small', text: '▶ この回戦をまとめて始める', onclick: () => startGames(startable.map(g => g.id)) }) : null),
-        games.map(g0 => { const g = { ...g0, res: res[g0.id] || null }, st = state.get(g0.id); return el('div', { class: 'tourney-game' + (g.res ? ' done' : '') },
-          el('span', { text: `${tourneyName(t, g.a)} vs ${tourneyName(t, g.b)}` }),
-          el('span', { class: g.res ? '' : 'muted', text: g.res ? resultText(t, g) : pendingText(t, st) }),
-          ownerStartButton(t, st),
-          ownerResultButtons(t, g)); }));
-    }));
+    rounds.map((games, i) => el('div', { class: 'tourney-round' }, el('b', { text: `第${i + 1}回戦` }),
+      games.map(g0 => { const g = { ...g0, res: res[g0.id] || null }; return el('div', { class: 'tourney-game' + (g.res ? ' done' : '') },
+        el('span', { text: `${tourneyName(t, g.a)} vs ${tourneyName(t, g.b)}` }),
+        el('span', { class: g.res ? '' : 'muted', text: g.res ? resultText(t, g) : '未対戦' }),
+        ownerResultButtons(t, g)); }))));
 }
 
 function seView(t, res) {
   const { rounds } = seBracket(t, res);
-  const state = new Map(tourneyGames(t, res).map(g => [g.id, g]));
   const total = rounds.length;
   const name = uid => (uid ? tourneyName(t, uid) : '—');
   return el('div', { class: 'stack' }, el('h3', { text: 'トーナメント表' }),
@@ -267,7 +252,6 @@ function seView(t, res) {
         el('div', { class: 'tm-side' + (g.winner && g.winner === g.a ? ' win' : '') }, el('span', { text: name(g.a) }), g.res && g.res.score ? el('span', { class: 'num', text: String(g.res.score[g.a] || 0) }) : null),
         el('div', { class: 'tm-side' + (g.winner && g.winner === g.b ? ' win' : '') }, el('span', { text: g.bye && !g.b ? '（不戦勝）' : name(g.b) }), g.res && g.res.score ? el('span', { class: 'num', text: String(g.res.score[g.b] || 0) }) : null),
         g.res && (g.res.draw || !g.res.winner) ? el('div', { class: 'muted small-note', text: '引き分け → 再試合' }) : null,
-        g.bye ? null : ownerStartButton(t, state.get(g.id)),
         g.bye ? null : ownerResultButtons(t, { ...g, playable: true })))))));
 }
 
@@ -280,7 +264,7 @@ function tourneyScreen() {
     Tourney.gone ? el('button', { class: 'btn small', text: '参加した大会の一覧から消す', onclick: () => { forgetTourney(Tourney.view); closeTourney(); } }) : null);
   const shareUrl = location.protocol.startsWith('http') ? `${location.origin}${location.pathname}#tourney=${t.code}` : null;
   const status = t.status === 'entry' ? '参加受付中' : tourneyFinished(t, Tourney.results) ? '終了' : '開催中';
-  const settings = `${t.format === 'rr' ? '総当たり' : 'トーナメント'}・${t.progress === 'auto' ? '全自動' : '手動'}・${t.match ? 'マッチ戦（2本先取）' : '1デュエル'}・${regLabel(t.reg)}`;
+  const settings = `${t.format === 'rr' ? '総当たり' : 'トーナメント'}・抽選：${t.progress === 'auto' ? '全自動（ランダム）' : '手動（主催者が決める）'}・${t.match ? 'マッチ戦（2本先取）' : '1デュエル'}・${regLabel(t.reg)}`;
   return el('div', { class: 'panel duel-card tourney' },
     back,
     el('h2', null, `🏆 ${t.name}`, el('span', { class: 'tourney-status', text: status })),

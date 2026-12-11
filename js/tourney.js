@@ -96,12 +96,25 @@ function seedPositions(size) {
   return pos;
 }
 
+// 手動（主催者が対戦カードを決める）：並べた順のまま、1番と2番、3番と4番…が1回戦で当たる。
+// 人数が2のべき乗でないときは、後ろの人から不戦勝（1回戦の相手がいない）にする（どの試合にも1人はいるように）
+function orderSlots(players, size) {
+  const pairs = size / 2, full = players.length - pairs;   // 2人そろう試合の数
+  const out = [];
+  let k = 0;
+  for (let i = 0; i < pairs; i++) {
+    out.push(players[k++] || null);
+    out.push(i < full ? players[k++] || null : null);
+  }
+  return out;
+}
+
 // トーナメント表を作り、結果から勝ち上がりを決める。
 // 戻り値：{ rounds: [[{ id, round, a, b, winner, bye, res, from: [前の試合ID, 前の試合ID] }]], champion }
 // 人数が2のべき乗でないときは、上のシードの人が1回戦お休み（不戦勝）
 function seBracket(t, results) {
   const size = Math.max(2, 2 ** Math.ceil(Math.log2(t.players.length)));
-  const seeds = seedPositions(size).map(s => (t.players[s - 1] || null));
+  const seeds = t.progress === 'manual' ? orderSlots(t.players, size) : seedPositions(size).map(s => (t.players[s - 1] || null));
   const rounds = [];
   let prev = null;
   for (let r = 1; size >> r >= 1; r++) {
@@ -134,15 +147,12 @@ function seRoundName(round, total) {
 
 // ---------- 共通 ----------
 // すべての試合（総当たり・トーナメントとも）：[{ id, round, a, b, res, playable, attempt }]
-// ready：2人とも決まっていて、まだ結果がない（トーナメントの引き分けはやり直し）
-// playable：ready で、対戦してよい（手動の大会は、主催者が「試合を始める」を押した試合だけ）
+// playable：2人とも決まっていて、まだ結果がない（トーナメントの引き分けはやり直し）
 function tourneyGames(t, results) {
   const list = t.format === 'rr' ? rrRounds(t.players).flat().map(g => ({ ...g, res: results[g.id] || null })) : seBracket(t, results).rounds.flat().filter(g => !g.bye);
   for (const g of list) {
     const drawAgain = t.format === 'se' && g.res && (g.res.draw || !g.res.winner);
-    g.ready = !!(g.a && g.b) && (!g.res || drawAgain);
-    g.started = t.progress !== 'manual' || !!(t.started && t.started[g.id]);
-    g.playable = g.ready && g.started;
+    g.playable = !!(g.a && g.b) && (!g.res || drawAgain);
     g.attempt = g.res ? (drawAgain ? (g.res.attempt || 0) + 1 : g.res.attempt || 0) : 0;
   }
   return list;
@@ -153,9 +163,9 @@ function tourneyFinished(t, results) {
   if (t.format === 'se') return !!seBracket(t, results).champion;
   return rrRounds(t.players).flat().every(g => results[g.id]);
 }
-// その人の、これから戦う試合（早い回戦から。手動の大会で、まだ始まっていない試合も含む）
+// その人の、これから戦う試合（早い回戦から）
 function myNextGames(t, results, uid) {
-  return tourneyGames(t, results).filter(g => g.ready && (g.a === uid || g.b === uid));
+  return tourneyGames(t, results).filter(g => g.playable && (g.a === uid || g.b === uid));
 }
 // 結果を受け入れてよいか：その試合の2人か主催者が書いたもの
 function resultAllowed(t, results, matchId, res) {
