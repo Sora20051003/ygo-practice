@@ -441,8 +441,14 @@ function opCardSetting(st, id) {
 // そのカード1枚だけを手札にした対戦を作り、発動・通常召喚・特殊召喚を3手先まで試す。
 // デッキのカードが手札・フィールド・墓地へ動いたら（サーチ・デッキからの特殊召喚・墓地へ送るなど）初動とみなす。
 // 通常召喚を使わずに動ければ召喚権なし、通常召喚が必要なら召喚権ありにする
-const OP_JUDGE_V = 4;   // 判別のしかたを変えたら上げる（前の結果を使わない）
-const OP_COST_FILLER = 4206964;   // 落とし穴（自分のメインフェイズには使えず、素材にもならない。手札コスト用の1枚）
+const OP_JUDGE_V = 5;   // 判別のしかたを変えたら上げる（前の結果を使わない）
+// 手札コスト役の1枚。「モンスターを捨てて」「魔法を捨てて」のように捨てる種類が決まっているカードがあるので、3種類を順に試す。
+// どれも自分のメインフェイズに1枚では何もできないカードにする
+const OP_COST_FILLERS = [
+  4206964,    // 落とし穴（自分のメインフェイズには使えず、素材にもならない）
+  6631034,    // フロストザウルス（通常モンスター。レベル6なので1枚ではアドバンス召喚できない）
+  95286165,   // 融合解除（対象にする融合モンスターがいないと発動できない）
+];
 const OP_DEPTH = 3, OP_BRANCH = 6, OP_NODES = 60;
 // 試している間の選択の答え：自分の効果はできるだけ使う
 function opProbeAnswer(m, me) {
@@ -534,16 +540,25 @@ async function opAutoJudge(deck, st, onProgress) {
   if (!todo.length) return false;
   const errata = errataOfDecks(errataMode(), deck);
   await engineLoad(() => {});
-  await loadCardScripts([...deck.main, ...(deck.extra || []), OPP_FILLER, OP_COST_FILLER], () => {}, errata, true);
-  const base = { main: [...deck.main.filter(id => DB.byId.has(id)), OP_COST_FILLER], extra: (deck.extra || []).filter(id => DB.byId.has(id)), rule: masterRule(), errata };
+  const fillers = OP_COST_FILLERS.filter(id => DB.byId.has(id));
+  await loadCardScripts([...deck.main, ...(deck.extra || []), OPP_FILLER, ...fillers], () => {}, errata, true);
+  const base = { main: [...deck.main.filter(id => DB.byId.has(id)), ...fillers], extra: (deck.extra || []).filter(id => DB.byId.has(id)), rule: masterRule(), errata };
+  // 手札コスト役だけでどこまで動けるか（デッキによっては「何か1枚捨てて」のカードを引ける）。これより多く動けたときだけ、そのカードの力とみなす
+  const fillerGain = new Map();
+  for (const f of fillers) { const r = await opJudgeHand(base, [f]); fillerGain.set(f, r.starter ? r.gain : 0); }
   let i = 0;
   for (const { id } of todo) {
     onProgress && onProgress(++i, todo.length, (DB.byId.get(id) || {}).name);
     const s = opCardSetting(st, id);
     // 手札誘発・誘発ケアは試さない（相手の行動が無いと使えない）
     const r = s.role === 'handtrap' || s.role === 'care' ? { v: OP_JUDGE_V, starter: false, ns: false, gain: 0, skip: true } : await opJudgeHand(base, [id], OP_NODES, OP_DEPTH, true);
-    // 1枚では動けないときは、何でもない1枚（落とし穴）を手札に足して試す（「手札を1枚捨てて特殊召喚」などの手札コスト）
-    if (!r.skip && !r.starter) { const r2 = await opJudgeHand(base, [id, OP_COST_FILLER]); if (r2.starter) { Object.assign(r, r2); r.cost = 1; } }
+    // 1枚では動けないときは、何でもない1枚を手札に足して試す（「手札を1枚捨てて特殊召喚」などの手札コスト）
+    if (!r.skip && !r.starter) {
+      for (const f of fillers) {
+        const r2 = await opJudgeHand(base, [id, f]);
+        if (r2.starter && r2.gain > fillerGain.get(f)) { Object.assign(r, r2); r.cost = 1; break; }
+      }
+    }
     st.auto[id] = r;
     if (!s.manual && !r.skip) {
       s.role = r.starter ? 'starter' : s.role === 'starter' ? 'other' : s.role;
@@ -554,14 +569,15 @@ async function opAutoJudge(deck, st, onProgress) {
 }
 // 2枚そろうと動けるカード（1枚では初動にならないカード同士）を試して、組み合わせ初動に入れる。
 // 例：ヤミーの「リンク1＋レベル1の非チューナー」のように、手札の2枚から EXデッキを使って展開が始まるもの
-const OP_PAIR_V = 3, OP_PAIR_CARDS = 18, OP_PAIR_NODES = 40, OP_PAIR_MAX = 60;
+const OP_PAIR_V = 4, OP_PAIR_CARDS = 18, OP_PAIR_NODES = 40, OP_PAIR_MAX = 60;
 async function opAutoPairs(deck, st, onProgress) {
   const sig = deck.main.slice().sort().join(',') + '|' + (deck.extra || []).slice().sort().join(',');
   if (st.autoPairs && st.autoPairs.v === OP_PAIR_V && st.autoPairs.sig === sig) return false;
   const errata = errataOfDecks(errataMode(), deck);
   await engineLoad(() => {});
-  await loadCardScripts([...deck.main, ...(deck.extra || []), OPP_FILLER, OP_COST_FILLER], () => {}, errata, true);
-  const base = { main: [...deck.main.filter(id => DB.byId.has(id)), OP_COST_FILLER], extra: (deck.extra || []).filter(id => DB.byId.has(id)), rule: masterRule(), errata };
+  const fillers = OP_COST_FILLERS.filter(id => DB.byId.has(id));
+  await loadCardScripts([...deck.main, ...(deck.extra || []), OPP_FILLER, ...fillers], () => {}, errata, true);
+  const base = { main: [...deck.main.filter(id => DB.byId.has(id)), ...fillers], extra: (deck.extra || []).filter(id => DB.byId.has(id)), rule: masterRule(), errata };
   // 試すカード：初動・手札誘発・誘発ケアではないもの（枚数の多い順）
   const cand = opDeckCards(deck).filter(x => { const s = opCardSetting(st, x.id); return s.role !== 'starter' && s.role !== 'handtrap' && s.role !== 'care'; })
     .sort((a, b) => b.n - a.n).slice(0, OP_PAIR_CARDS);
@@ -578,9 +594,12 @@ async function opAutoPairs(deck, st, onProgress) {
     onProgress && onProgress(++k, pairs.length, `${a.card.name}＋${b.card.name}`);
     if (found.length >= OP_PAIR_MAX) break;
     const r = await opJudgeHand(base, [a.id, b.id], OP_PAIR_NODES, OP_DEPTH + 1);
-    // 1枚でも初動のカードとの組み合わせは、1枚のときより多く展開できるときだけ入れる
-    const single = Math.max(...[a, b].map(x => (st.auto && st.auto[x.id] && st.auto[x.id].starter ? st.auto[x.id].gain : 0)));
-    if (r.starter && r.gain > single) found.push({ a, b, r });
+    if (!r.starter) continue;
+    // 1枚でも初動のカードとの組み合わせは、2枚なら召喚権を使わずに動けるときだけ入れる
+    // （1枚で動ける形に枚数が少し増えるだけのものは、その1枚の初動で数えているので組み合わせにしない）
+    const singles = [a, b].map(x => st.auto && st.auto[x.id]).filter(x => x && x.starter);
+    if (singles.length && (r.ns || singles.some(x => !x.ns))) continue;
+    found.push({ a, b, r });
   }
   // 前に自動で入れた組み合わせは入れ直す（自分で書いたものはそのまま）
   st.combos = st.combos.filter(c => !c.auto);
