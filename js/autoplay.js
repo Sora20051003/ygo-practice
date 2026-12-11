@@ -227,7 +227,7 @@ function scheduleCpu() {
   if (!d.cpuWait || d.cpuTimer) return;
   const go = () => {
     // 発動の演出が出ているあいだは、終わるまで待つ
-    if (activationQueue.running && Auto.duel === d) { d.cpuTimer = setTimeout(go, 200); return; }
+    if ((activationQueue.running || duelFxBusy()) && Auto.duel === d) { d.cpuTimer = setTimeout(go, 200); return; }
     if (!autoActive()) { d.cpuTimer = null; return; }   // 手動モードに切り替えたら止める（戻したときに続きから）
     d.cpuTimer = null;
     if (Auto.duel !== d || !d.cpuWait) return;
@@ -670,8 +670,12 @@ function playEvents(events, before) {
   const after = captureRects();
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let n = 0;
+  // 大きな召喚演出で描く召喚・素材の移動と、破片に割れる破壊は、ここでは飛ばさない（duelfx.js で描く）
+  const summonPlan = planSummonFx(events);
+  const destroyed = ev => (ev.reason & REASON_DESTROY) && (ev.from.loc & LOC.ONFIELD_ALL);
   for (const ev of events) {
     if (ev.t !== 'move' || n >= 14 || reduce) continue;
+    if (summonPlan.skip.has(ev) || destroyed(ev)) continue;
     const a = rectAt(before, ev.from), b = rectAt(after, ev.to);
     if (!a || !b) continue;
     const card = DB.byId.get(ev.code);
@@ -686,14 +690,10 @@ function playEvents(events, before) {
     n++;
   }
   if (!reduce) playDraws(events, before, after);
-  playBattleEffects(events, before, after, reduce);
-  // 召喚したゾーンを光らせる
-  for (const ev of events) {
-    if (ev.t !== 'summon') continue;
-    const sel = ev.con === Auto.duel.me ? `#field .slot[data-zone="${ev.seq >= 5 ? 'emz' : 'm'}"][data-idx="${ev.seq >= 5 ? ev.seq - 5 : ev.seq}"]` : `#field [data-ozone="m"][data-oidx="${ev.seq}"]`;
-    const node = $(sel);
-    if (node) { node.classList.add('ap-flash'); setTimeout(() => node.classList.remove('ap-flash'), 900); }
-  }
+  const battleDelay = playBattleEffects(events, before, after, reduce);
+  if (reduce) return;
+  playSummonFx(summonPlan, before, after);
+  playDestroyFx(events, before, battleDelay);
 }
 
 // ドロー：デッキから手札へカードが飛んでいき、途中で表になる（自分）。相手は裏のまま相手の手札へ
@@ -744,7 +744,12 @@ function queueActivations(events) {
     if (ev.con !== me) toast(`${Auto.net ? oppName() : 'CPU'} が「${cardName(ev.code)}」を発動しました`);
     if (Auto.anim && !matchMedia('(prefers-reduced-motion: reduce)').matches) activationQueue.push(ev);
   }
-  if (activationQueue.length && !activationQueue.running) showNextActivation();
+  if (!activationQueue.length || activationQueue.running) return;
+  // 召喚・攻撃・破壊の演出が終わってから出す（重なって見えなくならないように）
+  const wait = DuelFx.busyUntil - performance.now();
+  if (wait <= 0) { showNextActivation(); return; }
+  activationQueue.running = true;
+  setTimeout(() => { activationQueue.running = false; showNextActivation(); }, wait);
 }
 function showNextActivation() {
   if (activationQueue[0] && activationQueue[0].n >= 2 && Auto.chainLinks && Auto.chainLinks[activationQueue[0].n - 1]) { showChainStack(); return; }
@@ -1449,32 +1454,16 @@ function directRect(player) {
   return node && node.offsetParent ? localRect(node.getBoundingClientRect()) : lpRect(player);
 }
 function playBattleEffects(events, before, after, reduce) {
-  let delay = 0;
+  let delay = 0, hitAt = 0;   // hitAt：最後の攻撃が当たる時刻（戦闘で破壊されたカードは、そこで割れる）
   for (const ev of events) {
     if (ev.t === 'attack') {
       const a = rectAt(before, ev.from) || rectAt(after, ev.from);
       const b = ev.to ? (rectAt(before, ev.to) || rectAt(after, ev.to)) : directRect(1 - ev.con);
       if (!a || !b) continue;
-      setTimeout(() => {
-        if (!reduce) {
-          // 攻撃するモンスターが相手へ飛びかかって戻る
-          const card = null;
-          const f = ev.from, mine = f.con === Auto.duel.me;
-          const node = mine ? document.querySelector(`.bcard[data-uid="${autoKey(f.con, f.loc, f.seq)}"]`)
-            : document.querySelector(`#field [data-ozone="${f.seq >= 5 ? 'emz' : 'm'}"][data-oidx="${f.seq >= 5 ? f.seq - 5 : f.seq}"] .bcard`);
-          const w = Math.min(a.width, 90), h = w * 1.46;
-          const ghost = el('div', { class: 'ap-ghost fx-attacker' }, node ? node.firstElementChild.cloneNode(true) : cardFace(card));
-          ghost.style.width = w + 'px';
-          document.body.append(ghost);
-          const at = (r, k = 1) => `translate(${r.left + r.width / 2 - w / 2}px, ${r.top + r.height / 2 - h / 2}px) scale(${k})`;
-          const mid = { left: a.left + (b.left - a.left) * 0.8, top: a.top + (b.top - a.top) * 0.8, width: a.width, height: a.height };
-          if (node) node.style.visibility = 'hidden';
-          ghost.animate([{ transform: at(a) }, { transform: at(a, 1.15), offset: 0.25 }, { transform: at(mid, 1.15), offset: 0.55 }, { transform: at(a) }],
-            { duration: 700, easing: 'ease-in-out', fill: 'both' }).finished.then(() => { ghost.remove(); if (node) node.style.visibility = ''; }, () => ghost.remove());
-        }
-        setTimeout(() => { fxAt(b, 'fx-hit', '💥', 700); }, reduce ? 0 : 380);
-      }, delay);
-      delay += 750;
+      // 攻撃するモンスターが構えて突進する（duelfx.js）。演出を減らす設定では、当たった印だけ
+      setTimeout(() => { if (reduce) fxAt(b, 'fx-hit', '💥', 700); else attackFx(ev, a, b, !ev.to); }, delay);
+      delay += FX_ATTACK_MS;
+      hitAt = delay - FX_ATTACK_MS / 2;
     } else if (ev.t === 'negate') {
       const r = rectAt(before, ev) || rectAt(after, ev) || rectAt(after, { con: ev.con, loc: LOC.GRAVE, seq: 0 });
       setTimeout(() => {
@@ -1491,6 +1480,8 @@ function playBattleEffects(events, before, after, reduce) {
       }, delay);
     }
   }
+  if (delay && !reduce) markFxBusy(delay);
+  return hitAt;
 }
 
 // チェーン2以降の発動：前のチェーンのカードと新しいカードを大きく斜めに出して、鎖でつなぐ（マスターデュエル風）

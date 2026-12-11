@@ -106,7 +106,7 @@ async function prepareTextSearch(task) {
 // アプリのファイルが全部読み込めたか（新しい版を出した直後などに、通信の具合で一部だけ読めないことがある）
 function checkScriptsLoaded() {
   const missing = [
-    ['board.js', typeof renderBoard], ['engine.js', typeof engineLoad], ['autoplay.js', typeof autoStart], ['glow.js', typeof computeGlow],
+    ['board.js', typeof renderBoard], ['engine.js', typeof engineLoad], ['autoplay.js', typeof autoStart], ['glow.js', typeof computeGlow], ['duelfx.js', typeof playSummonFx],
     ['duel.js', typeof setupDuel], ['friends.js', typeof startFriends], ['decoder.js', typeof renderDecoder], ['opening.js', typeof openOpeningRate], ['inquiry.js', typeof openInquiry], ['replay.js', typeof startReplay], ['deck.js', typeof openSamples],
   ].filter(x => x[1] !== 'function').map(x => x[0]);
   if (!missing.length) return;

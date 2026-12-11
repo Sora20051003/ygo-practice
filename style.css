@@ -1557,7 +1557,7 @@ body.paused #land-left #board-detail { visibility: hidden; }
 .pause-box > * .log { zoom: 1; }
 /* 一人回し・対戦の盤面から別の画面（デッキ作成など）へ移ったら、盤面の上に出していたもの（選択の帯・演出・フェイズの表示など）は隠す。
    盤面に戻ると、途中だった選択はまた出る */
-body:not([data-view="board"]) :is(.ap-sheet, .ap-peek-back, .ap-actions, .hand-zoom, .ph-pop, .chain-stack, .cs-rope, .ap-activate, .ap-act-card, .ap-ghost, .fx, .phase-banner, .chain-links, .replay-bar) { display: none !important; }
+body:not([data-view="board"]) :is(.ap-sheet, .ap-peek-back, .ap-actions, .hand-zoom, .ph-pop, .chain-stack, .cs-rope, .ap-activate, .ap-act-card, .ap-ghost, .fx, .phase-banner, .chain-links, .replay-bar, .sfx, .sfx-pillar, .sfx-land, .fx-shock, .fx-burst, .fx-spark, .fx-vignette, .fx-shatter) { display: none !important; }
 /* 絵違いでイラストの画像が無いもの：カード全体の画像からイラストの部分だけを出す（本物のカードの比率で位置を合わせる） */
 :has(> img.img-full-crop) { overflow: hidden; }
 :has(> img.img-full-crop):not(.jp-art) { position: relative; }
@@ -1947,3 +1947,73 @@ details.multi.has-ex > summary { color: var(--danger); }
   #view-board.think-me #my-lp, #view-board.think-opp #opp-bar, .think-flash, .think-spin { animation: none !important; }
 }
 .tourney-preview { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--line); background: var(--panel-2); font-size: 14px; }
+/* ---------- 召喚・攻撃・破壊の演出（マスターデュエル風。js/duelfx.js） ---------- */
+.sfx { position: fixed; inset: 0; z-index: 160; overflow: hidden; cursor: pointer; }
+.sfx-dim { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 45%, rgba(10, 10, 30, .55), rgba(0, 0, 8, .9)); animation: sfx-fade .25s ease-out both; }
+.sfx-portal { position: absolute; display: grid; place-items: center; animation: sfx-portal-in .45s cubic-bezier(.2,.9,.3,1.2) both; }
+.sfx-portal > * { grid-area: 1 / 1; }
+.sfx-mat { position: absolute; left: 0; top: 0; pointer-events: none; filter: drop-shadow(0 0 10px var(--sfx-c, #fff)); }
+.sfx-card { position: absolute; z-index: 2; filter: drop-shadow(0 0 22px var(--sfx-c, #fff)) drop-shadow(0 8px 14px rgba(0,0,0,.6)); }
+.sfx-flash { position: absolute; inset: 0; background: radial-gradient(circle at 50% 45%, #fff, transparent 55%); animation: sfx-flash .5s ease-out forwards; pointer-events: none; }
+.sfx-title { position: absolute; left: 0; right: 0; top: 70%; display: flex; flex-direction: column; align-items: center; gap: 4px; z-index: 3; animation: sfx-title .5s .1s cubic-bezier(.2,.9,.3,1) both; }
+.sfx-title b { font: italic 900 clamp(26px, 6vw, 46px)/1 system-ui, sans-serif; letter-spacing: .08em; color: #fff; -webkit-text-stroke: 1px var(--sfx-c, #fff); text-shadow: 0 0 18px var(--sfx-c, #fff), 0 0 40px var(--sfx-c, #fff), 0 3px 0 rgba(0,0,0,.6); }
+.sfx-title small { font-size: 14px; font-weight: 700; color: #fff; background: rgba(0,0,0,.6); padding: 2px 12px; border-radius: 999px; border: 1px solid var(--sfx-c, #fff); }
+.sfx-fusion { --sfx-c: #c77dff; } .sfx-synchro { --sfx-c: #7dffb0; } .sfx-xyz { --sfx-c: #ffd36b; } .sfx-link { --sfx-c: #4fc3ff; }
+.sfx-ritual { --sfx-c: #5aa8ff; } .sfx-pendulum { --sfx-c: #ff9be8; } .sfx-advance, .sfx-special, .sfx-normal { --sfx-c: #ffe28a; }
+/* 融合：紫と橙の渦 */
+.sfx-swirl { width: 300px; height: 300px; border-radius: 50%; background: conic-gradient(from 0deg, #6a1bb5, #ff8a3d, #2b6cff, #c77dff, #ff8a3d, #6a1bb5); -webkit-mask: radial-gradient(circle, transparent 12%, #000 18%, #000 52%, transparent 70%); mask: radial-gradient(circle, transparent 12%, #000 18%, #000 52%, transparent 70%); filter: blur(2px) brightness(1.3); animation: sfx-spin 1.1s linear infinite; }
+.sfx-swirl.b { width: 200px; height: 200px; opacity: .8; animation-direction: reverse; animation-duration: .8s; }
+/* シンクロ：縦に並ぶ緑の輪と、光の柱 */
+.sfx-beam { width: 70px; height: 340px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.95), transparent); filter: blur(3px); animation: sfx-beam .9s ease-out both; }
+.sfx-beam.gold { background: linear-gradient(90deg, transparent, #ffe9a6, transparent); }
+.sfx-ring { width: 220px; height: 60px; border: 5px solid #7dffb0; border-radius: 50%; box-shadow: 0 0 18px #7dffb0, inset 0 0 14px #7dffb0; animation: sfx-ring .9s ease-out both; }
+.sfx-ring.r0 { translate: 0 -90px; } .sfx-ring.r1 { animation-delay: .1s; } .sfx-ring.r2 { translate: 0 90px; animation-delay: .2s; }
+/* エクシーズ：地面の銀河の渦（金と紫） */
+.sfx-galaxy { width: 420px; height: 420px; border-radius: 50%; transform: rotateX(58deg); translate: 0 70px; background: conic-gradient(from 90deg, #1b0b3a, #ffd36b, #3b1477, #fff3c4, #1b0b3a, #ffd36b, #1b0b3a); -webkit-mask: radial-gradient(circle, #000 30%, transparent 70%); mask: radial-gradient(circle, #000 30%, transparent 70%); animation: sfx-galaxy 1.2s linear infinite; filter: brightness(1.5) saturate(1.3); box-shadow: 0 0 60px #ffd36b; }
+.sfx-galaxy.b { width: 120px; height: 120px; background: radial-gradient(circle, #fff, #ffd36b 40%, transparent 70%); -webkit-mask: none; mask: none; animation: sfx-pulse .5s ease-in-out infinite alternate; }
+/* リンク：サーキットと矢印（このカードのリンクマーカーが光る） */
+.sfx-circuit { width: 300px; height: 300px; overflow: visible; animation: sfx-circuit .9s cubic-bezier(.2,.9,.3,1) both; }
+.sfx-circuit rect { fill: rgba(20, 80, 140, .35); stroke: #4fc3ff; stroke-width: 4; filter: drop-shadow(0 0 6px #4fc3ff); }
+.sfx-circuit rect.in { fill: none; stroke-width: 2; stroke-dasharray: 8 6; }
+.sfx-circuit polygon { fill: rgba(79, 195, 255, .2); stroke: #4fc3ff; stroke-width: 1.5; }
+.sfx-circuit polygon.on { fill: #ff4f6d; stroke: #fff; filter: drop-shadow(0 0 6px #ff4f6d); animation: sfx-arrow .5s .35s ease-out both; }
+/* 儀式：青い魔法陣 */
+.sfx-magic { width: 300px; height: 300px; overflow: visible; animation: sfx-spin 3s linear infinite; }
+.sfx-magic circle, .sfx-magic polygon { fill: none; stroke: #5aa8ff; stroke-width: 3; filter: drop-shadow(0 0 6px #5aa8ff); }
+.sfx-magic circle.in { stroke-dasharray: 4 5; }
+/* ペンデュラム：光の筋と振り子 */
+.sfx-streaks { width: 320px; height: 320px; border-radius: 50%; background: repeating-conic-gradient(from 0deg, rgba(255,155,232,.8) 0 3deg, transparent 3deg 14deg); -webkit-mask: radial-gradient(circle, #000 20%, transparent 70%); mask: radial-gradient(circle, #000 20%, transparent 70%); animation: sfx-spin 2s linear infinite; }
+.sfx-swinger { width: 4px; height: 150px; background: linear-gradient(#fff, #ff9be8); transform-origin: 50% 0; translate: 0 -75px; animation: sfx-swing .7s ease-in-out infinite alternate; }
+.sfx-swinger i { position: absolute; left: 50%; bottom: -18px; width: 30px; height: 30px; margin-left: -15px; background: linear-gradient(135deg, #fff, #ff9be8 50%, #7b3fd1); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); filter: drop-shadow(0 0 8px #ff9be8); }
+/* ゾーンの召喚演出：光の柱と衝撃の輪 */
+.sfx-pillar { position: fixed; z-index: 78; pointer-events: none; background: linear-gradient(90deg, transparent, rgba(255, 240, 190, .85), transparent); filter: blur(2px); transform-origin: 50% 100%; animation: sfx-pillar .6s ease-out forwards; }
+.sfx-pillar.strong { background: linear-gradient(90deg, transparent, #fff, transparent); }
+.sfx-land { position: fixed; z-index: 78; pointer-events: none; border-radius: 50%; border: 4px solid rgba(255, 236, 160, .95); box-shadow: 0 0 16px rgba(255, 220, 120, .9), inset 0 0 12px rgba(255, 220, 120, .7); transform: scaleY(.55); animation: sfx-land .6s ease-out forwards; }
+/* 攻撃：残像・衝撃の輪・火花・画面の端の赤い光 */
+.fx-trail { z-index: 78; filter: blur(1px) brightness(1.4); }
+.fx-shock { position: fixed; z-index: 81; pointer-events: none; border-radius: 50%; border: 5px solid #fff; box-shadow: 0 0 20px #ffb35a, inset 0 0 20px #ffb35a; animation: fx-shock .6s ease-out forwards; }
+.fx-burst { position: fixed; z-index: 81; pointer-events: none; border-radius: 50%; background: radial-gradient(circle, #fff, rgba(255, 190, 90, .9) 35%, transparent 70%); animation: fx-burst .45s ease-out forwards; }
+.fx-burst.red { background: radial-gradient(circle, #fff, rgba(255, 70, 70, .9) 35%, transparent 70%); }
+.fx-spark { position: fixed; z-index: 82; pointer-events: none; width: 26px !important; height: 3px !important; border-radius: 2px; background: linear-gradient(90deg, #fff, #ffb35a); transform-origin: 0 50%; }
+.fx-vignette { position: fixed; inset: 0; z-index: 77; pointer-events: none; box-shadow: inset 0 0 90px 30px rgba(255, 30, 30, .75); animation: sfx-fade .7s ease-out reverse forwards; }
+/* 破壊：割れる前の光と破片 */
+.fx-shatter { position: fixed; z-index: 79; pointer-events: none; }
+.fx-whole, .fx-shard { position: absolute; inset: 0; }
+.fx-shard { filter: drop-shadow(0 0 4px rgba(255, 80, 80, .8)); }
+@keyframes sfx-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sfx-portal-in { from { opacity: 0; transform: scale(.3); } to { opacity: 1; transform: scale(1); } }
+@keyframes sfx-flash { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes sfx-title { from { opacity: 0; transform: scale(1.6); letter-spacing: .4em; } to { opacity: 1; transform: none; } }
+@keyframes sfx-spin { to { rotate: 360deg; } }
+@keyframes sfx-galaxy { to { transform: rotateX(58deg) rotate(360deg); } }
+@keyframes sfx-pulse { to { transform: scale(1.4); opacity: .7; } }
+@keyframes sfx-beam { 0% { transform: scaleX(0); opacity: 0; } 40% { transform: scaleX(1); opacity: 1; } 100% { transform: scaleX(.4); opacity: .6; } }
+@keyframes sfx-ring { 0% { transform: scale(.2); opacity: 0; } 50% { transform: scale(1.05); opacity: 1; } 100% { transform: scale(.9); opacity: .8; } }
+@keyframes sfx-circuit { from { transform: rotate(-180deg) scale(.2); opacity: 0; } to { transform: none; opacity: 1; } }   /* 最後は回さない（リンクマーカーの向きを合わせる） */
+@keyframes sfx-arrow { 0% { opacity: .2; } 60% { opacity: 1; stroke-width: 4; } 100% { opacity: 1; } }   /* 矢印は SVG の rotate で向けているので transform は使わない */
+@keyframes sfx-swing { from { rotate: -30deg; } to { rotate: 30deg; } }
+@keyframes sfx-pillar { 0% { transform: scaleY(0); opacity: 0; } 30% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(1.1); opacity: 0; } }
+@keyframes sfx-land { 0% { transform: scaleY(.55) scale(.2); opacity: 1; } 100% { transform: scaleY(.55) scale(1.2); opacity: 0; } }
+@keyframes fx-shock { 0% { transform: scale(.1); opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+@keyframes fx-burst { 0% { transform: scale(.2); opacity: 1; } 100% { transform: scale(1.1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .sfx, .sfx-pillar, .sfx-land, .fx-shock, .fx-burst, .fx-spark, .fx-vignette, .fx-shatter { display: none !important; } }

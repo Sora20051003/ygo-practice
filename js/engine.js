@@ -79,17 +79,23 @@ async function loadSystemStrings() {
 // エンジン本体と共通スクリプトを読み込む（2回目以降は何もしない）
 // エンジン（ocgcore-wasm）を読み込む。
 // 「伏せたカードを混ぜる」メッセージ（MSG_SHUFFLE_SET_CARD＝36）の読み方がエンジン本体と合っておらず、
-// さまようミイラ・砂塵の大ハリケーンなどで止まってしまうので、その部分だけ直してから読み込む
+// さまようミイラ・砂塵の大ハリケーンなどで止まってしまうので、その部分だけ直してから読み込む。
+// カードの移動（MSG_MOVE）の「理由」も読み捨てられているので、読むように直す（破壊の演出に使う）
 async function importEngine() {
   try {
     const src = await (await fetch(ENGINE_URL)).text();
     const base = ENGINE_URL.replace(/[^/]*$/, '');
-    const bad = 'case 36:return{type:t,location:e.u8(),cards:Array.from({length:e.u32()},()=>({from:p(e),to:p(e)}))};';
-    if (!src.includes(bad)) return await import(ENGINE_URL);
-    // 場所（1バイト）・枚数（1バイト）のあとに、カードの位置（10バイトずつ）が残りの長さの分だけ並ぶ
-    const good = 'case 36:{let l=e.u8(),n=e.u8(),a=[];for(;e.avail>=10;)a.push(p(e));return{type:t,location:l,count:n,cards:a.slice(0,n).map(x=>({from:x,to:x}))}}';
+    const patches = [
+      // 場所（1バイト）・枚数（1バイト）のあとに、カードの位置（10バイトずつ）が残りの長さの分だけ並ぶ
+      ['case 36:return{type:t,location:e.u8(),cards:Array.from({length:e.u32()},()=>({from:p(e),to:p(e)}))};',
+        'case 36:{let l=e.u8(),n=e.u8(),a=[];for(;e.avail>=10;)a.push(p(e));return{type:t,location:l,count:n,cards:a.slice(0,n).map(x=>({from:x,to:x}))}}'],
+      // カードの移動（MSG_MOVE＝50）：最後の「理由」（破壊・戦闘など。4バイト）も読む（破壊の演出に使う）
+      ['case 50:return{type:t,card:e.u32(),from:p(e),to:p(e)};',
+        'case 50:return{type:t,card:e.u32(),from:p(e),to:p(e),reason:e.avail>=4?e.u32():0};'],
+    ].filter(([bad]) => src.includes(bad));
+    if (!patches.length) return await import(ENGINE_URL);
     // 同じフォルダのファイルの読み込み（import … from "./…"・import("./…")）は、元の場所を指すように書き換える
-    const fixed = src.split(bad).join(good).replace(/(from\s*|import\s*\(\s*|import\s*)(["'])\.\//g, `$1$2${base}`);
+    const fixed = patches.reduce((s, [bad, good]) => s.split(bad).join(good), src).replace(/(from\s*|import\s*\(\s*|import\s*)(["'])\.\//g, `$1$2${base}`);
     const url = URL.createObjectURL(new Blob([fixed], { type: 'text/javascript' }));
     return await import(url);
   } catch (e) {
@@ -693,7 +699,7 @@ class AutoDuel {
         if (m.player !== this.me && this.turn > 0 && this.phase !== 1) this.oppAdded = (this.oppAdded || 0) + 1;
         break;
       case MSG.SUMMONING: this.justSummoned.add(locKey(m.controller, m.location, m.sequence)); this.addLog(`${this.who(m.controller)}${cardName(m.code)} を通常召喚`); this.events.push({ t: 'summon', code: m.code, con: m.controller, loc: m.location, seq: m.sequence }); break;
-      case MSG.SPSUMMONING: if (this.procCode === m.code && !this.chain.length) { this.markUsed(m.code, 'proc'); this.procCode = 0; } this.justSummoned.add(locKey(m.controller, m.location, m.sequence)); this.addLog(`${this.who(m.controller)}${cardName(m.code)} を特殊召喚`); this.events.push({ t: 'summon', code: m.code, con: m.controller, loc: m.location, seq: m.sequence }); break;
+      case MSG.SPSUMMONING: if (this.procCode === m.code && !this.chain.length) { this.markUsed(m.code, 'proc'); this.procCode = 0; } this.justSummoned.add(locKey(m.controller, m.location, m.sequence)); this.addLog(`${this.who(m.controller)}${cardName(m.code)} を特殊召喚`); this.events.push({ t: 'summon', code: m.code, con: m.controller, loc: m.location, seq: m.sequence, special: true }); break;
       case MSG.FLIPSUMMONING: this.justSummoned.add(locKey(m.controller, m.location, m.sequence)); this.addLog(`${this.who(m.controller)}${cardName(m.code)} を反転召喚`); break;
       case MSG.CHAINING: {
         const link = { code: m.code, con: m.controller, loc: m.location, seq: m.sequence, desc: descText(m.description), n: m.chain_size };
@@ -744,7 +750,7 @@ class AutoDuel {
         if (m.to.location === LOC.HAND && m.from.location === LOC.DECK && m.from.controller === this.me && this.drawing) break;
         this.justMoved.add(locKey(m.to.controller, m.to.location, m.to.sequence));
         this.justMoved.add(`${m.to.controller}-${m.to.location}-c${code}`);   // 手札などは位置の番号がずれるので、カードの種類でも覚える
-        this.events.push({ t: 'move', code, from: { con: m.from.controller, loc: m.from.location, seq: m.from.sequence }, to: { con: m.to.controller, loc: m.to.location, seq: m.to.sequence }, faceUp: !!(m.to.position & 5) });
+        this.events.push({ t: 'move', code, from: { con: m.from.controller, loc: m.from.location, seq: m.from.sequence }, to: { con: m.to.controller, loc: m.to.location, seq: m.to.sequence }, faceUp: !!(m.to.position & 5), reason: m.reason || 0 });
         const secret = m.to.controller !== this.me && !(m.to.position & 5) && (m.to.location & (LOC.ONFIELD_ALL | LOC.HAND | LOC.DECK));   // 相手が裏向きにしたカードは名前を伏せる
         this.addLog(m.from.location ? `${secret ? 'カード' : cardName(code)}：${placeText(m.from.controller, m.from.location, m.from.sequence)} → ${placeText(m.to.controller, m.to.location, m.to.sequence)}` : `${secret ? 'カード' : cardName(code)}を${placeText(m.to.controller, m.to.location, m.to.sequence)}に置いた${SPEED_FIELDS.has(code) ? "（ライディングデュエルのルール）" : "（練習の操作）"}`);
         break;
