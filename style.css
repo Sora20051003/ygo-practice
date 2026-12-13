@@ -567,7 +567,8 @@ details summary { cursor: pointer; margin: 10px 0 4px; font-size: 13px; color: v
 
 .bcard { position: relative; width: 92%; cursor: grab; transition: transform 0.12s; z-index: 1; }
 .bcard.def { transform: rotate(-90deg) scale(0.92); }
-.bcard.selected .cardface { outline: 2px solid var(--pick); }
+/* 選択中（説明を出しているカード）は白い点線。黄色だと「発動できる」の光（glow-y）と見分けがつかず、使えないカードが光って見えるため */
+.bcard.selected .cardface { outline: 2px dashed rgba(255, 255, 255, 0.85); outline-offset: 1px; }
 .badge {
   position: absolute; font-size: 9.5px; border-radius: 6px; padding: 0 4px;
   background: #111; color: #fff; line-height: 1.5;
