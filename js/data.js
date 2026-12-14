@@ -418,9 +418,18 @@ async function updateCards(onStatus) {
 // 中身は { date, regulation: { KONAMIカード番号: 0=禁止 / 1=制限 / 2=準制限 } }
 // マスターデュエルに無いが、MD のデッキでも使えるようにするカード（光の創造神 ホルアクティ）
 const MD_EXTRA = new Set([10000040]);
+// マスターデュエルに実装済みか。ygocdb の「MD版の名前」は MD に無いカードにも付いていることがある（モウヤンのカレーなど約200枚）ので、
+// YGOPRODeck の MD のレアリティ（data/md-rarity.js。毎日作り直す）に載っているかで決める。読めていないときだけ ygocdb の印を使う
+let mdImplSet = null;
+function mdImplemented(c) {
+  if (!c) return false;
+  if (typeof MD_RARITY === 'undefined') return !!c.md;
+  if (!mdImplSet) mdImplSet = new Set(Object.values(MD_RARITY).flat());
+  return !!c.cid && mdImplSet.has(c.cid);
+}
 const FORMATS = {
   ocg: { label: 'OCG', short: 'OCG', list: 'ocg', allowed: c => !c.noJp || (!!c.pre && c.id < 101000000) },
-  md: { label: 'マスターデュエル', short: 'MD', list: 'master-duel', allowed: c => c.md || MD_EXTRA.has(c.id) },
+  md: { label: 'マスターデュエル', short: 'MD', list: 'master-duel', allowed: c => mdImplemented(c) || MD_EXTRA.has(c.id) },
   // 海外（TCG）：海外で発売済みのカード（発売日の表に TCG の日付があるもの。表をまだ読んでいなければ英語名があるもの）
   tcg: { label: 'TCG（海外）', short: 'TCG', list: 'tcg', allowed: c => (c.pre ? c.id >= 101000000 : typeof RELEASE_DATES !== 'undefined' && RELEASE_DATES.tcg ? !!(c.cid && RELEASE_DATES.tcg[c.cid]) : !!c.en) },   // 発売前のカードは、海外の発売前（101 で始まる番号）だけ
 };
@@ -577,7 +586,7 @@ function releaseDate(c, fmt) {
   if (!table) return 0;   // 古い発売日の表（TCG の日付が無い）
   if (table[c.cid]) return table[c.cid];
   // マスターデュエル：表に無いカードは「最近実装」とみなす（表の一番新しい日。表の更新が遅れても、今のリストでは使える）
-  if (fmt === 'md') { if (MD_EXTRA.has(c.id)) return 0; if (!releaseIndex.mdMax) { const today = +new Date().toISOString().slice(0, 10).replace(/-/g, ""); releaseIndex.mdMax = Math.max(0, ...Object.values(table).filter(d => d <= today)); } return c.md ? releaseIndex.mdMax : 99999999; }
+  if (fmt === 'md') { if (MD_EXTRA.has(c.id)) return 0; if (!releaseIndex.mdMax) { const today = +new Date().toISOString().slice(0, 10).replace(/-/g, ""); releaseIndex.mdMax = Math.max(0, ...Object.values(table).filter(d => d <= today)); } return mdImplemented(c) ? releaseIndex.mdMax : 99999999; }
   if (fmt === 'tcg') return 99999999;   // 海外の日付が無い＝海外では未発売（日本だけのカード）
   if (!releaseIndex[fmt]) releaseIndex[fmt] = Object.keys(table).map(Number).sort((a, b) => a - b);
   const ids = releaseIndex[fmt];

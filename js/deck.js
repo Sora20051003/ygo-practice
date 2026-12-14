@@ -86,7 +86,7 @@ function mdRarityOf(c) {
 }
 const MD_RARITY_LABEL = { UR: 'ウルトラレア', SR: 'スーパーレア', R: 'レア', N: 'ノーマル' };
 function mdRarityBadge(c, ctx) {
-  if (!ctx || ctx.fmt !== 'md' || !c.md) return null;
+  if (!ctx || ctx.fmt !== 'md' || !mdImplemented(c)) return null;
   const r = mdRarityOf(c);
   return r ? el('span', { class: 'md-rar md-' + r, title: `マスターデュエルのレアリティ：${MD_RARITY_LABEL[r]}`, text: r }) : null;
 }
