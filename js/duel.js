@@ -546,25 +546,52 @@ function feed(text, cls = '') {
 }
 
 // ---------- 部屋に入る・作る ----------
-// 部屋を作っている途中・入っている途中か（ボタンを2回押して部屋が2つできないように）
-let duelOpening = false;
+// 今動いている「部屋を作る・入る・観戦する・相手を探す」処理の説明（null なら何も動いていない）。
+// 2つが同時に動くと、あとの処理が通信の接続（Duel.t）を上書きして、作った部屋と接続が食い違い、通信できなくなる。
+// 連打や、別のボタンを続けて押したときも、1つずつしか動かさない
+let roomTask = null;
+async function runRoomTask(label, fn, quiet = false) {
+  if (roomTask) { if (!quiet) toast(`${roomTask}…少しお待ちください`); return undefined; }
+  roomTask = label;
+  renderDuelLobby();   // 待っている間はボタンを押せなくする
+  try { return await fn(); }
+  finally { roomTask = null; renderDuelLobby(); }
+}
 // 前の部屋の接続を閉じる（新しく部屋を作る・入る前に。閉じないと、前の部屋に自分が残ったままになる）
 function closeOldRoom() { if (Duel.t) { try { Duel.t.leave(); } catch { /* もう閉じている */ } } Duel.t = null; }
-
-async function duelCreate(code, share) {   // code：前回の部屋を作り直すとき。share：作ったらすぐ招待リンクを送る
-  // 部屋を作っている途中なら何もしない。もう自分の部屋があるなら、作り直さずに今の部屋の招待を送る
-  if (duelOpening) return;
-  if (Duel.t && Duel.code && !code) { if (share) shareInvite(); return; }
-  duelOpening = true;
+// 新しい接続を作って、今の接続にする
+function openTransport() {
   closeOldRoom();
   Duel.me = duelMe();
   Duel.t = DUEL_TEST ? new LocalDuelTransport(Duel.me) : new MqttDuelTransport(Duel.me);
+  return Duel.t;
+}
+// つないでいる間に、今の接続が別のものに替わった（部屋を出たなど）：作った接続は閉じて、続きをしない
+function stillCurrent(t) {
+  if (Duel.t === t) return true;
+  try { t.leave(); } catch { /* もう閉じている */ }
+  return false;
+}
+// 失敗したとき：つないだ接続を閉じる（つながったまま残さない）
+function dropTransport(t) {
+  try { t.leave(); } catch { /* もう閉じている */ }
+  if (Duel.t === t) Duel.t = null;
+}
+
+async function duelCreate(code, share) {   // code：前回の部屋を作り直すとき。share：作ったらすぐ招待リンクを送る
+  // もう自分の部屋があるなら、作り直さずに今の部屋の招待を送る
+  if (!roomTask && Duel.t && Duel.code && !code) { if (share) shareInvite(); return; }
+  await runRoomTask('部屋を作っています', () => createRoom(code, share));
+}
+async function createRoom(code, share) {
+  const t = openTransport();
   try {
-    const newCode = await Duel.t.create(code);
+    const newCode = await t.create(code);
+    if (!stillCurrent(t)) return false;
     enterRoom(newCode);
     if (share) shareInvite();
-  } catch (e) { toast(e.message); }
-  finally { duelOpening = false; }
+    return true;
+  } catch (e) { dropTransport(t); toast(e.message); return false; }
 }
 
 // 招待リンクを送る。スマホは共有画面（LINE など）を出す。パソコンはリンクをコピーする
@@ -585,50 +612,48 @@ function copyInvite(text, url) {
 // ---------- だれかと対戦（相手を自動で探す） ----------
 // 決まった数の「待合の部屋」（部屋コード MATCH1〜MATCHC）を使う。空いて待っている部屋があれば入り、なければ空いている番号で部屋を作って待つ
 const MATCH_SLOTS = '123456789ABC'.split('').map(s => 'MATCH' + s);
-let matching = false;
-async function quickMatch() {
-  if (matching) return;
-  matching = true;
+function quickMatch() { return runRoomTask('相手を探しています', findMatch); }
+async function findMatch() {
   const close = showModal({ title: '相手を探しています…', body: el('div', { class: 'stack' }, el('div', { class: 'spinner' }), el('p', { class: 'muted', text: '待っている人がいるか確かめています（数秒かかります）' })) });
   try {
     Duel.me = duelMe();
     const open = DUEL_TEST ? null : await MqttDuelTransport.findOpen(MATCH_SLOTS, Duel.me.uid);
     close();
-    if (open) { await duelJoin(open); return; }
-    // だれも待っていない：空いている番号で部屋を作って待つ
+    if (open) { await joinRoom(open); return; }
+    // だれも待っていない：空いている番号で部屋を作って待つ（前に試した番号の接続は閉じる）
     for (const code of MATCH_SLOTS) {
-      closeOldRoom();   // 前に試した番号の接続は閉じる
-      Duel.t = DUEL_TEST ? new LocalDuelTransport(Duel.me) : new MqttDuelTransport(Duel.me);
+      const t = openTransport();
       try {
-        await Duel.t.create(code);
+        await t.create(code);
+        if (!stillCurrent(t)) return;
         enterRoom(code);
         toast('だれかが来るまで、この画面で待っていてください');
         return;
-      } catch (e) { if (!/使われています/.test(e.message)) throw e; }
+      } catch (e) { dropTransport(t); if (!/使われています/.test(e.message)) throw e; }
     }
     toast('今は混んでいます。少し待ってからもう一度お試しください');
   } catch (e) { close(); toast(e.message || '相手を探せませんでした'); }
-  finally { matching = false; }
 }
 
 // opts.quiet：入れなかったときに知らせない（大会で、相手が部屋を作るのを待って何度か試すとき）。入れたら true
 async function duelJoin(code, opts = {}) {
   code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 6) { toast('部屋コードは6文字です'); return false; }
-  if (duelOpening) return false;
   if (Duel.t && Duel.code === code) return true;   // もうその部屋にいる
-  duelOpening = true;
-  closeOldRoom();
-  Duel.me = duelMe();
-  Duel.t = DUEL_TEST ? new LocalDuelTransport(Duel.me) : new MqttDuelTransport(Duel.me);
+  return !!(await runRoomTask('部屋に入っています', () => joinRoom(code, opts), opts.quiet));
+}
+async function joinRoom(code, opts = {}) {
+  const t = openTransport();
   try {
-    await Duel.t.join(code);
+    await t.join(code);
+    if (!stillCurrent(t)) return false;
     enterRoom(code);
     return true;
   } catch (e) {
-    if (opts.quiet) closeOldRoom(); else toast(e.message || '部屋に入れませんでした');
+    dropTransport(t);
+    if (!opts.quiet) toast(e.message || '部屋に入れませんでした');
     return false;
-  } finally { duelOpening = false; }
+  }
 }
 
 function enterRoom(code) {
@@ -1133,6 +1158,10 @@ function renderDuelLobby() {
     if (typeof tourneyLobbyPanel === 'function') box.append(tourneyLobbyPanel());
     box.append(friendsPanel(false));
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') duelJoin(codeInput.value); });
+    if (roomTask) {
+      for (const b of box.querySelectorAll('.duel-card button')) b.disabled = true;
+      box.querySelector('.duel-card h2').after(el('p', { class: 'duel-wait', text: `⏳ ${roomTask}…（中継サーバーにつないでいます。数秒かかることがあります）` }));
+    }
     return;
   }
   if (Duel.watching) { renderWatchLobby(box); return; }
@@ -1814,16 +1843,16 @@ function watchName(idx) {
 async function duelWatch(code) {
   code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 6) { toast('部屋コードは6文字です'); return; }
-  if (duelOpening) return;
-  duelOpening = true;
-  closeOldRoom();
-  Duel.me = duelMe();
-  Duel.t = DUEL_TEST ? new LocalDuelTransport(Duel.me) : new MqttDuelTransport(Duel.me);
+  await runRoomTask('観戦の準備をしています', () => watchRoom(code));
+}
+async function watchRoom(code) {
+  const t = openTransport();
   try {
-    Duel.watchEng = await Duel.t.watch(code);
+    const eng = await t.watch(code);
+    if (!stillCurrent(t)) return;
+    Duel.watchEng = eng;
     enterWatch(code);
-  } catch (e) { closeOldRoom(); toast(e.message || '観戦できませんでした'); }
-  finally { duelOpening = false; }
+  } catch (e) { dropTransport(t); toast(e.message || '観戦できませんでした'); }
 }
 
 function enterWatch(code) {
