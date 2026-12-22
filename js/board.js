@@ -324,6 +324,7 @@ function openCardMenu(uid, x, y) {
     // 自動処理モード：選択中なら盤面から選ぶ。そうでなければカードの上に操作ボタンを出す（マスターデュエル風）
     if (Auto.selectable && Auto.selectable.has(uid)) { Auto.pickFromBoard(uid); return; }
     const l = locate(uid);
+    if (isWatching() && l && !l.inst.id) return;   // 観戦：伏せたカードは中身を出さない
     if (l && !isMobile()) showBoardDetail(l);
     if (autoActionPopup(uid)) return;
     // 今できる操作が無いカード：「今できる操作はありません」のメニューは出さず、カードの説明だけを出す（スマホの縦画面は説明の窓）
@@ -379,7 +380,10 @@ function openPile(zone) {
     if (zone === 'gy' || zone === 'ban') items.reverse(); // 新しいものを上に
     // 自動処理モード：今使えるカード（光っているカード）を上に
     if (S.auto && Board.glow) { const rank = x => ({ y: 0, b: 1 }[Board.glow.get(x.inst.uid)] ?? 2); items.sort((a, b) => rank(a) - rank(b)); }
-    if (!items.length) list.append(el('p', { class: 'muted', text: 'カードがありません' }));
+    // 観戦：伏せたカード（id が 0）は一覧に出さず、枚数だけ出す
+    const hiddenCount = isWatching() ? items.filter(x => !x.inst.id).length : 0;
+    if (hiddenCount) { items = items.filter(x => x.inst.id); list.append(el('p', { class: 'muted', text: `裏向きのカード ${hiddenCount}枚（観戦中は見られません）` })); }
+    if (!items.length && !hiddenCount) list.append(el('p', { class: 'muted', text: 'カードがありません' }));
     for (const { inst, i } of items) {
       const c = cardOf(inst);
       const gl = Board.glow && Board.glow.get(inst.uid);

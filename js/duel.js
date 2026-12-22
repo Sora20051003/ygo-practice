@@ -291,6 +291,41 @@ class MqttDuelTransport {
     });
   }
 
+  // 観戦で入る：部屋を作った人に申し込み、部屋の情報とそれまでの返答（eng）をもらう。観戦する人は部屋に何も書かない
+  async watch(code) {
+    this.code = code; this.isWatcher = true;
+    for (const url of MQTT_BROKERS) {
+      try { await this.connect(undefined, [url]); } catch { continue; }
+      const alive = await this.peekAlive(code, 2500);
+      if (alive) break;
+      this.client.end(true); this.client = null;
+    }
+    if (!this.client) throw new Error('その部屋コードの部屋はありません（部屋を作った人がアプリを開いている間だけ観戦できます）');
+    await this.sub(this.topic('msg'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waitWatch = null; reject(new Error('観戦できませんでした（部屋を作った人から返事がありません）')); }, 10000);
+      this.waitWatch = {
+        ok: m => { clearTimeout(timer); this.waitWatch = null; this.room = m.room; resolve(m.eng || []); },
+        no: () => { clearTimeout(timer); this.waitWatch = null; reject(new Error('この部屋は観戦できない設定です')); },
+      };
+      this.pub(this.topic('msg'), { kind: 'watch', from: this.me.uid, me: this.me });
+    });
+  }
+  // 部屋を作った人：観戦の申し込みに答える（ok なら部屋の情報とそれまでの返答を送る）
+  answerWatch(to, ok, eng) { this.send(ok ? { kind: 'watchok', to, room: this.room, eng } : { kind: 'watchno', to }); }
+  // 観戦する人：2人のどちらかから来たメッセージだけ受け取る
+  watcherRecv(m) {
+    if (this.waitWatch) {
+      if (m.kind === 'watchok') this.waitWatch.ok(m);
+      else if (m.kind === 'watchno') this.waitWatch.no();
+      return;
+    }
+    if (!this.room || (m.from !== this.room.host && m.from !== this.room.guest)) return;
+    if (m.kind === 'room' && m.to) return;   // 参加した人あての部屋の情報（観戦する人には patch で届く）
+    if (m.kind === 'bye' && this.h) { this.h.event({ type: 'sys', from: 'sys', name: '', text: (this.room.guestName || '参加した人') + ' の接続が切れました', ts: Date.now() }); return; }
+    this.common(m);
+  }
+
   onMessage(t, buf) {
     if (this.closed) return;
     if (!buf.length) {
@@ -303,6 +338,7 @@ class MqttDuelTransport {
     try { m = JSON.parse(buf.toString()); } catch { return; }
     if (m.from === this.me.uid) return;   // 自分が出したもの
     if (m.to && m.to !== this.me.uid) return;   // ほかの人あて
+    if (this.isWatcher) { this.watcherRecv(m); return; }
     if (this.isHost) this.hostRecv(m); else this.guestRecv(m);
   }
   // 部屋を作った人：参加した人からのメッセージ
@@ -319,6 +355,9 @@ class MqttDuelTransport {
       if (rejoin && this.h) this.h.event({ type: 'sys', from: 'sys', name: '', text: m.me.name + ' が入り直しました', ts: Date.now() });
       return;
     }
+    if (m.kind === 'watch') { if (m.me && this.h && this.h.watch) this.h.watch(m.me); return; }
+    // 観戦する人の「足りない返答を送って」：部屋を作った人が送り直す（観戦する人のほかのメッセージは受け取らない）
+    if (m.from !== r.guest && m.kind === 'event' && m.ev && m.ev.type === 'engsync') { if (this.h) this.h.event(Object.assign({}, m.ev, { watcher: true })); return; }
     if (m.from !== r.guest) return;   // 部屋の参加者以外は無視
     if (m.kind === 'bye') { if (this.h) this.h.error(new Error('相手との接続が切れました（相手が「前回の部屋に戻る」で戻ってこられます）')); return; }
     this.common(m);
@@ -339,18 +378,20 @@ class MqttDuelTransport {
     else if (m.kind === 'event' && this.h) this.h.event(m.ev);
   }
   listen(code, h) { this.h = h; this.emitRoom(); }
-  async updateRoom(patch) { applyPatch(this.room, patch); this.send({ kind: 'patch', patch }); if (this.isHost) this.setAlive(); this.emitRoom(); }
-  async sendState(json) { this.lastState = json; this.send({ kind: 'state', json }); }
+  async updateRoom(patch) { if (this.isWatcher) return; applyPatch(this.room, patch); this.send({ kind: 'patch', patch }); if (this.isHost) this.setAlive(); this.emitRoom(); }
+  async sendState(json) { if (this.isWatcher) return; this.lastState = json; this.send({ kind: 'state', json }); }
   async sendEvent(ev) {
+    // 観戦する人が出せるのは「足りない返答を送って」（engsync）だけ。ほかを出すと2人の対戦の情報が変わってしまう
+    if (this.isWatcher && ev.type !== 'engsync') return;
     const e = Object.assign({}, ev, { from: this.me.uid, name: this.me.name, ts: Date.now() });
     this.send({ kind: 'event', ev: e });
-    if (this.h) this.h.event(e);
+    if (this.h && !this.isWatcher) this.h.event(e);
   }
   leave() {
     if (this.closed) return;
     if (this.client) {
       if (this.isHost) { this.pub(this.topic('alive'), null, true); if (/^MATCH/.test(this.code)) this.pub(MQTT_BASE + '/match/' + this.code, null, true); }
-      else this.send({ kind: 'bye' });
+      else if (!this.isWatcher) this.send({ kind: 'bye' });
       const c = this.client;
       setTimeout(() => c.end(), 300);
     }
@@ -417,8 +458,24 @@ class LocalDuelTransport {
     for (let i = 0; i < 30 && !(this.room && this.room.guest === this.me.uid); i++) await new Promise(r => setTimeout(r, 100));
     if (!this.room) throw new Error('その部屋コードの部屋はありません');
   }
+  async watch(code) {
+    this.code = code; this.isWatcher = true;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waitWatch = null; reject(new Error('その部屋コードの部屋はありません')); }, 3000);
+      this.waitWatch = {
+        ok: m => { clearTimeout(timer); this.waitWatch = null; this.room = m.room; resolve(m.eng || []); },
+        no: () => { clearTimeout(timer); this.waitWatch = null; reject(new Error('この部屋は観戦できない設定です')); },
+      };
+      this.ch.postMessage({ code, kind: 'watch', me: this.me });
+    });
+  }
+  answerWatch(to, ok, eng) { this.ch.postMessage(ok ? { code: this.code, kind: 'watchok', to, room: this.room, eng } : { code: this.code, kind: 'watchno', to }); }
   recv(m) {
     if (m.code !== this.code) return;
+    if (m.to && m.to !== this.me.uid) return;
+    if (this.waitWatch) { if (m.kind === 'watchok') this.waitWatch.ok(m); else if (m.kind === 'watchno') this.waitWatch.no(); return; }
+    if (m.kind === 'watch') { if (this.isHost && m.me && this.h && this.h.watch) this.h.watch(m.me); return; }
+    if (m.kind === 'watchok' || m.kind === 'watchno') return;
     if (m.kind === 'join' && this.room && this.room.host === this.me.uid && !this.room.guest) {
       this.room.guest = m.me.uid; this.room.guestName = m.me.name;
       this.ch.postMessage({ code: this.code, kind: 'room', room: this.room });
@@ -429,9 +486,10 @@ class LocalDuelTransport {
     else if (m.kind === 'event' && this.h) this.h.event(m.ev);
   }
   listen(code, h) { this.code = code; this.h = h; this.emitRoom(); }
-  async updateRoom(patch) { applyPatch(this.room, patch); this.ch.postMessage({ code: this.code, kind: 'patch', patch }); this.emitRoom(); }
-  async sendState(json) { this.ch.postMessage({ code: this.code, kind: 'state', json }); }
+  async updateRoom(patch) { if (this.isWatcher) return; applyPatch(this.room, patch); this.ch.postMessage({ code: this.code, kind: 'patch', patch }); this.emitRoom(); }
+  async sendState(json) { if (this.isWatcher) return; this.ch.postMessage({ code: this.code, kind: 'state', json }); }
   async sendEvent(ev) {
+    if (this.isWatcher && ev.type !== 'engsync') return;   // 観戦する人は部屋に書かない（足りない返答の催促だけ）
     const e = { ...ev, from: this.me.uid, name: this.me.name, ts: Date.now() };
     this.ch.postMessage({ code: this.code, kind: 'event', ev: e });
     if (this.h) this.h.event(e);
@@ -472,6 +530,7 @@ function duelMe() {
 const oppUid = () => Duel.room && (Duel.room.host === Duel.me.uid ? Duel.room.guest : Duel.room.host);
 // 相手の名前：対戦の部屋にいて、対戦中か対戦の画面を開いているときは部屋の相手の名前。一人回しの CPU との対戦なら「CPU」
 const oppName = () => {
+  if (isWatching()) return watchName(1);   // 観戦：下側が先攻の人、上側（相手側）が後攻の人
   const inRoom = Duel.room && Duel.me && (Duel.active || document.body.dataset.view === 'duel');
   if (!inRoom && Board.S && Board.S.auto && !Auto.net) return 'CPU';
   return (Duel.room && Duel.me && (Duel.room.host === Duel.me.uid ? Duel.room.guestName : Duel.room.hostName)) || '相手';
@@ -578,7 +637,7 @@ function enterRoom(code) {
   Duel.feed = []; Duel.chat = []; Duel.chatUnread = 0; Duel.seen = new Set(); Duel.opp = null; Duel.oppLogSeen = 0; Duel.lastSent = ''; Duel.turnKey = ''; Duel.room = null;   // 入った直後の部屋の情報を「最初の1回」として扱う（途中の対戦の続きを聞くため）
   Duel.deckId = Duel.deckId || Decks.currentId;
   store.set('ygo.duel.current', { code, deckId: Duel.deckId, host: !!(Duel.t && Duel.t.isHost) });
-  Duel.t.listen(code, { room: onDuelRoom, opp: onDuelOpp, event: onDuelEvent, error: e => { if (!(Duel.room && Duel.room.status === 'ended')) toast('通信エラー：' + e.message); } });
+  Duel.t.listen(code, { room: onDuelRoom, opp: onDuelOpp, event: onDuelEvent, watch: onWatchRequest, error: e => { if (!(Duel.room && Duel.room.status === 'ended')) toast('通信エラー：' + e.message); } });
   // 部屋を作った人：持ち時間を部屋に書く（最初は一人回しの制限時間の設定と同じ）
   if (Duel.t.isHost && Duel.t.room && Duel.t.room.timeLimit === undefined) {
     // 最初のレギュレーションは、部屋を作った人のデッキと同じ（オリジナルなら中身ごと）
@@ -594,8 +653,10 @@ function enterRoom(code) {
 function leaveRoom() {
   if (Duel.t) Duel.t.leave();
   if (Duel.active) endDuelBoard();
+  const wasWatching = Duel.watching;
+  Duel.watching = false; document.body.classList.remove('watching');
   Duel.t = null; Duel.code = null; Duel.room = null; Duel.opp = null;
-  store.set('ygo.duel.current', null);
+  if (!wasWatching) store.set('ygo.duel.current', null);   // 観戦は「前回の部屋に戻る」の対象にしない
   updateChatFab();
   renderDuelLobby();
 }
@@ -866,7 +927,7 @@ function endDuelBoard() {
     if (Duel.solo) { Auto.on = Duel.solo.autoOn; Auto.duel = Duel.solo.autoDuel; }
     if (typeof hideActionPopup === 'function') hideActionPopup();
     closePromptModal();
-    if (Duel.code) store.set('ygo.duel.net.' + Duel.code, null);
+    if (Duel.code && !Duel.watching) store.set('ygo.duel.net.' + Duel.code, null);   // 観戦は保存していない（同じ端末で対戦した記録を消さない）
   }
   if (Duel.solo) { Board.S = Duel.solo.S; Board.initial = Duel.solo.initial; Board.history = Duel.solo.history || []; }
   Duel.solo = null;
@@ -1062,8 +1123,10 @@ function renderDuelLobby() {
           el('b', { text: '🎲 だれかと対戦' }),
           el('small', { text: '待っている人がいればすぐ対戦。いなければ部屋を作って、だれかが来るのを待ちます。' }))),
       el('details', { class: 'duel-more' },
-        el('summary', { text: '部屋コードで入る' }),
-        el('div', { class: 'row' }, codeInput, el('button', { class: 'btn primary', text: '参加する', onclick: () => duelJoin(codeInput.value) }))),
+        el('summary', { text: '部屋コードで入る・観戦する' }),
+        el('div', { class: 'row' }, codeInput, el('button', { class: 'btn primary', text: '参加する', onclick: () => duelJoin(codeInput.value) }),
+          el('button', { class: 'btn', text: '👀 観戦する', onclick: () => duelWatch(codeInput.value) })),
+        el('p', { class: 'muted small-note', text: '観戦では、2人の手札・伏せたカード・デッキの中身は見えません（部屋を作った人が観戦を許可している部屋だけ）。' })),
       el('button', { class: 'btn', text: '📼 盤面の記録（対戦の記録を見る）', onclick: () => openRecords() }),
       last && last.code ? el('button', { class: 'btn', text: `前回の部屋（${last.code}）に戻る`, onclick: () => { Duel.deckId = last.deckId; if (last.host) duelCreate(last.code); else duelJoin(last.code); } }) : null,
       el('p', { class: 'muted small-note', text: 'ログインしていなくても対戦できます（誰でも使える公開の中継サーバーを通して対戦します。部屋を作った人がアプリを閉じると部屋はなくなります）。' })));
@@ -1072,6 +1135,7 @@ function renderDuelLobby() {
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') duelJoin(codeInput.value); });
     return;
   }
+  if (Duel.watching) { renderWatchLobby(box); return; }
   const r = Duel.room;
   const shareUrl = location.protocol.startsWith('http') ? `${location.origin}${location.pathname}#room=${Duel.code}` : null;
   const deck = Decks.get(Duel.deckId);
@@ -1098,6 +1162,7 @@ function renderDuelLobby() {
         duelMatchSetting(r),
         duelRuleSetting(r),
         duelErrataSetting(r),
+        duelWatchSetting(r),
         duelTimeSetting(r),
         duelRegSetting(r),
         duelDeckSetting(r, amReady),
@@ -1140,6 +1205,8 @@ function renderDuelPanel() {
   $('#dp-next').disabled = !myTurn();
   $('#dp-end').disabled = !myTurn();
   $('#dp-end').textContent = r.phase === 'EP' ? 'ターンを終える' : 'ターン終了';
+  $('#dp-leave').textContent = isWatching() ? '観戦をやめる' : '対戦を終える';
+  if (isWatching() && Auto.duel) $('#dp-turn').textContent = `観戦中　T${Auto.duel.turn}　${watchName(Auto.duel.turnPlayer)}のターン`;
 }
 
 // チャット：ログとは別の欄に出す。相手から届いたときは、盤面を見ていても気づけるよう知らせる
@@ -1164,6 +1231,7 @@ function renderDuelChat() {
   }
 }
 function sendChat(input) {
+  if (isWatching()) { toast('観戦中はチャットを読むだけです'); return; }
   const t = input.value.trim();
   if (!t || !Duel.t) return;
   Duel.t.sendEvent({ type: 'chat', text: t.slice(0, 200) });
@@ -1216,7 +1284,7 @@ function setupDuel() {
     title: '降参', body: el('p', { text: '降参して対戦を終えますか？' }),
     buttons: [{ label: '降参する', primary: true, onClick: () => { Duel.t.sendEvent({ type: 'surrender' }); Duel.t.updateRoom({ status: 'ended', winner: oppUid(), surrendered: true }); } }],
   });
-  $('#dp-leave').onclick = () => showModal({
+  $('#dp-leave').onclick = () => isWatching() ? leaveRoom() : showModal({
     title: '対戦を終える', body: el('p', { text: '対戦を終えて部屋を出ますか？（相手には「終了」と表示されます）' }),
     buttons: [{ label: '終える', primary: true, onClick: () => { Duel.t.updateRoom({ status: 'ended' }); leaveRoom(); } }],
   });
@@ -1278,6 +1346,7 @@ function oppClockUsed() {
 function renderDuelClock() {
   const box = $('#b-timer');
   if (!box || !Duel.active) return;
+  if (isWatching()) { box.hidden = true; return; }
   // OCGマッチ戦：マッチの残り時間（時間切れのあとはエキストラターンの何ターン目か）
   const mr = Duel.room;
   if (mr && mr.match && mr.matchTime && mr.matchStart) {
@@ -1300,6 +1369,7 @@ function renderDuelClock() {
 }
 function tickDuelClock() {
   if (!Duel.active || !Duel.room) return;
+  if (isWatching()) { renderDuelClock(); return; }
   renderDuelClock();
   const r = Duel.room, lim = duelLimit();
   tickMatchClock(r);
@@ -1417,10 +1487,11 @@ function duelTimeSlider(r, lim) {
 // 2人とも同じエンジンを、同じ乱数・同じデッキで動かす。自分が選んだこと（返答）は相手に送り、相手の返答は届いた順に流す。
 // こうすると2人の画面のエンジンはいつも同じ状態になる（自分の画面には自分の手札だけを出す）
 Duel.netQueue = [];
-async function beginNetDuel() {
+// watch：観戦（先攻の人を下に描き、どちらの選択も2人の画面から届く返答で進める）
+async function beginNetDuel(watch = false) {
   const r = Duel.room, me = Duel.me.uid;
   const firstUid = r.first || r.turnPlayer, secondUid = firstUid === r.host ? r.guest : r.host;
-  const idx = firstUid === me ? 0 : 1;
+  const idx = watch || firstUid === me ? 0 : 1;
   const dl = uid => (r.deckList && r.deckList[uid]) || { main: [], extra: [] };
   // オリジナルカード：2人のデッキに入っているものを、どちらの画面でも使えるようにする
   if (typeof receiveCustomDefs === 'function') for (const u of [r.host, r.guest]) receiveCustomDefs(dl(u).custom);
@@ -1432,24 +1503,29 @@ async function beginNetDuel() {
   Duel.solo = { S: Board.S, initial: Board.initial, history: Board.history, autoOn: Auto.on, autoDuel: Auto.duel };
   Duel.active = true; Duel.endedShown = false; Duel.netQueue = [];
   document.body.classList.add('dueling', 'netauto');
+  if (watch) Duel.watchSeed = r.seed.join(',');
   switchView('board');
   try {
     await engineLoad(showLoading);
     await loadCardScripts([...decks[0][0], ...decks[0][1], ...decks[1][0], ...decks[1][1], OPP_FILLER], showLoading, netErrata);
   } catch (e) { showLoading(null); showError('自動処理を準備できませんでした', e); return; }
   showLoading(null);
-  const d = new AutoDuel({ main: decks[idx][0], extra: decks[idx][1], seed: r.seed.map(s => BigInt(s)), net: { me: idx, decks }, rule: r.rule || 'mr5', speed: r.speed || '', errata: netErrata,
+  const d = new AutoDuel({ main: decks[idx][0], extra: decks[idx][1], seed: r.seed.map(s => BigInt(s)), net: { me: idx, decks, spectate: watch }, rule: r.rule || 'mr5', speed: r.speed || '', errata: netErrata,
     chainMode: $('#ap-chain').value, autoTrigger: false, firstDraw: !!r.firstDraw });
-  d.offStrict = true;   // チェーン確認「オフ」：強制効果以外は聞かない
-  d.drawTap = true;   // 自分のドローフェイズは、画面をタッチするまでドローしない
-  noteLinkRemoved(decks[idx][1], r.rule || 'mr5');
-  d.onSend = (res, i) => Duel.t.sendEvent({ type: 'eng', i, res: JSON.stringify(res, bigReplacer) });
+  if (!watch) {
+    d.offStrict = true;   // チェーン確認「オフ」：強制効果以外は聞かない
+    d.drawTap = true;   // 自分のドローフェイズは、画面をタッチするまでドローしない
+    noteLinkRemoved(decks[idx][1], r.rule || 'mr5');
+    d.onSend = (res, i) => Duel.t.sendEvent({ type: 'eng', i, res: JSON.stringify(res, bigReplacer) });
+  }
   Auto.on = true; Auto.net = true; Auto.duel = d; Auto.redoLog = null; Auto.resumed = true;
-  // 読み込み直したときは、保存していた返答を流し直して続きから
-  const saved = store.get('ygo.duel.net.' + Duel.code, null);
+  // 読み込み直したときは、保存していた返答を流し直して続きから（観戦は保存しない）
+  const saved = watch ? null : store.get('ygo.duel.net.' + Duel.code, null);
   const items = saved && saved.seed === r.seed.join(',') ? JSON.parse(saved.items, bigReviver) : null;
   try { d.create(); d.run(items || undefined); } catch (e) { showError('対戦を始められませんでした', e); return; }
-  feed('対戦開始！（効果を自動処理）', 'sys');
+  feed(watch ? `観戦を始めました（${watchName(0)} の先攻）` : '対戦開始！（効果を自動処理）', 'sys');
+  // 観戦：部屋を作った人からもらった、それまでの返答を流す
+  if (watch) { Duel.netQueue.push(...(Duel.watchEng || [])); Duel.watchEng = null; }
   netFlush();
   autoAfter(true);
   // 相手が先に進んでいたら、足りない分を送ってもらう
@@ -1470,6 +1546,16 @@ function netFlush() {
   }
   Duel.netQueue = Duel.netQueue.filter(q => q.i >= d.responses.length);   // もう流したもの（重複して届いたもの）は捨てる
   if (moved) autoAfter();
+  if (d.spectate && Duel.netQueue.length) askMissingResponses(d);
+}
+
+// 観戦：途中の返答が届いていない（先の番号のものだけある）とき、部屋を作った人に送り直してもらう（何度も頼まないよう間をあける）
+const WATCH_RESYNC_MS = 4000;
+function askMissingResponses(d) {
+  const now = Date.now();
+  if (Duel.watchResyncAt && now - Duel.watchResyncAt < WATCH_RESYNC_MS) return;
+  Duel.watchResyncAt = now;
+  Duel.t.sendEvent({ type: 'engsync', have: d.responses.length });
 }
 
 function onNetEvent(ev) {
@@ -1484,7 +1570,7 @@ function onNetEvent(ev) {
 
 function netSave() {
   const d = Auto.duel;
-  if (!d || !Duel.code || !Duel.room || !Duel.room.seed) return;
+  if (!d || d.spectate || !Duel.code || !Duel.room || !Duel.room.seed) return;
   try { store.set('ygo.duel.net.' + Duel.code, { seed: Duel.room.seed.join(','), items: JSON.stringify(d.history(), bigReplacer) }); } catch { /* 保存できなくても続けられる */ }
 }
 
@@ -1709,4 +1795,112 @@ function resetDuelRoom() {
   store.set('ygo.duel.net.' + Duel.code, null);
   Duel.t.sendEvent({ type: 'sys', text: '前の対戦をやめて、新しく始めます。2人とも「準備OK」を押してください' });
   Duel.t.updateRoom({ status: 'waiting', ready: {}, seed: null, turn: 0, turnPlayer: null, phase: 'DP', winner: null, rps: null, first: null });
+}
+
+// ---------- 観戦 ----------
+// 観戦する人も、2人と同じエンジンを動かす。2人の返答（eng）を部屋の通信から受け取って、順番どおりに流す。
+// 観戦する人は部屋に何も書かない（通信の側で止める）。2人の手札・伏せたカード・デッキの中身は描かない（autoplay.js の hideSecretsForWatcher）
+function isWatching() { return !!Duel.watching; }
+// 観戦中の名前：0＝先攻の人（下側）、1＝後攻の人（上側）
+function watchName(idx) {
+  const r = Duel.room;
+  const fallback = idx ? '後攻の人' : '先攻の人';
+  if (!r) return fallback;
+  const first = r.first || r.turnPlayer || r.host;
+  const uid = idx === 0 ? first : first === r.host ? r.guest : r.host;
+  return (uid === r.host ? r.hostName : r.guestName) || fallback;
+}
+
+async function duelWatch(code) {
+  code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 6) { toast('部屋コードは6文字です'); return; }
+  if (duelOpening) return;
+  duelOpening = true;
+  closeOldRoom();
+  Duel.me = duelMe();
+  Duel.t = DUEL_TEST ? new LocalDuelTransport(Duel.me) : new MqttDuelTransport(Duel.me);
+  try {
+    Duel.watchEng = await Duel.t.watch(code);
+    enterWatch(code);
+  } catch (e) { closeOldRoom(); toast(e.message || '観戦できませんでした'); }
+  finally { duelOpening = false; }
+}
+
+function enterWatch(code) {
+  Duel.watching = true;
+  document.body.classList.add('watching');
+  Duel.code = code;
+  Duel.feed = []; Duel.chat = []; Duel.chatUnread = 0; Duel.seen = new Set(); Duel.opp = null; Duel.room = null; Duel.watchSeed = null; Duel.netQueue = [];
+  switchView('duel');
+  Duel.t.listen(code, { room: onWatchRoom, opp: () => {}, event: onDuelEvent, error: e => toast('通信エラー：' + e.message) });
+  renderDuelLobby();
+}
+
+// 観戦する人：部屋の情報が変わったとき
+function onWatchRoom(r) {
+  Duel.room = r;
+  const seed = r.seed ? r.seed.join(',') : null;
+  // 対戦が始まった（マッチ戦の次のデュエルを含む）：観戦の盤面を開く
+  if (r.status === 'playing' && seed && Duel.watchSeed !== seed) {
+    if (Duel.active) endDuelBoard();
+    Duel.endedShown = false;
+    beginNetDuel(true);
+  }
+  // 準備中に戻った（「新しく始める」など）：盤面を閉じる
+  if (Duel.active && (r.status === 'waiting' || r.status === 'rps' || r.status === 'choosing')) { endDuelBoard(); switchView('duel'); }
+  if (r.status === 'ended' && Duel.active && !Duel.endedShown) { Duel.endedShown = true; showWatchResult(r); }
+  renderDuelLobby();
+  renderDuelPanel();
+}
+
+function showWatchResult(r) {
+  const name = uid => (uid === r.host ? r.hostName : r.guestName);
+  const why = r.endReason === 'timeout' ? '持ち時間切れ：' : r.surrendered ? '降参：' : r.endReason === 'matchtime' ? 'エキストラターン終了：' : '';
+  const text = why + (r.winner ? `${name(r.winner)} の勝ちです` : '対戦が終了しました');
+  closeAllModals();
+  if (typeof closePromptModal === 'function') closePromptModal();
+  endDuelBoard();
+  switchView('duel');
+  showModal({ title: '対戦終了（観戦）', body: el('p', { text }), buttons: [{ label: 'OK', primary: true, onClick: () => {} }] });
+}
+
+// 観戦中の部屋の画面
+function renderWatchLobby(box) {
+  const r = Duel.room;
+  const status = !r ? '接続中…' : r.status === 'playing' ? '対戦中' : r.status === 'ended' ? '対戦は終わりました' : '対戦の準備中です（始まると盤面が開きます）';
+  const w = (r && r.wins) || {};
+  box.append(el('div', { class: 'panel duel-card' },
+    el('h2', null, '👀 観戦中　部屋コード ', el('span', { class: 'room-code', text: Duel.code })),
+    el('ul', { class: 'duel-players' }, r ? [el('li', null, el('b', { text: r.hostName || '…' })), el('li', null, el('b', { text: r.guestName || '（待っています…）' }))] : null),
+    r && r.match && r.duelNo ? el('p', { class: 'coin-result', text: `マッチ戦 ${r.duelNo}本目　${r.hostName} ${w[r.host] || 0} - ${w[r.guest] || 0} ${r.guestName}` }) : null,
+    el('p', { class: 'muted', text: status }),
+    r && r.status === 'playing' ? el('button', { class: 'btn primary', text: '▶ 観戦の盤面を開く', onclick: () => { if (Duel.active) switchView('board'); else { Duel.watchSeed = null; onWatchRoom(Duel.room); } } }) : null,
+    el('p', { class: 'muted small-note', text: '観戦中は、2人の手札・伏せたカード・デッキの中身は見えません。チャットは読むだけです。' }),
+    el('button', { class: 'btn small danger', text: '観戦をやめる', onclick: leaveRoom })));
+  box.append(el('div', { class: 'panel duel-card room-chat' }, el('h2', { text: '💬 チャット（読むだけ）' }), el('ol', { class: 'log dp-feed dp-chatlog' })));
+  renderDuelChat();
+}
+
+// 部屋を作った人：観戦の申し込みに答える
+function onWatchRequest(who) {
+  if (!Duel.t || !Duel.t.answerWatch) return;
+  const ok = !Duel.room || Duel.room.allowWatch !== false;
+  Duel.t.answerWatch(who.uid, ok, ok ? watchSnapshot() : null);
+  if (ok) Duel.t.sendEvent({ type: 'sys', text: `${who.name} が観戦を始めました` });
+}
+// それまでの返答：自分のエンジンが流したものと、まだ流していない相手の返答
+function watchSnapshot() {
+  const d = Auto.net && Auto.duel;
+  if (!d) return [];
+  const done = d.responses.map((res, i) => ({ i, res: JSON.stringify(res, bigReplacer) }));
+  return done.concat((Duel.netQueue || []).filter(q => q.i >= done.length));
+}
+
+// 部屋の画面：観戦を許可するか（部屋を作った人だけが変えられる。最初は許可）
+function duelWatchSetting(r) {
+  const on = !r || r.allowWatch !== false;
+  if (!r || r.host !== Duel.me.uid) return el('p', { class: 'muted small-note', text: on ? '👀 この部屋は観戦できます' : '👀 この部屋は観戦できません' });
+  const box = el('input', { type: 'checkbox', checked: on });
+  box.addEventListener('change', () => Duel.t.updateRoom({ allowWatch: box.checked }));
+  return el('label', { class: 'check' }, box, ' 👀 観戦を許可する（部屋コードを知っている人が、手札を見ずに観戦できます）');
 }

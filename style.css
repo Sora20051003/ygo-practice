@@ -1144,6 +1144,10 @@ body.land .opp-zone .lv-badge { top: auto; bottom: -5px; }
 /* 効果を自動処理する対戦：手で動かすための操作は隠す（ライフ・フェイズはエンジンが管理する） */
 body.netauto #dp-my-minus, body.netauto #dp-my-plus, body.netauto #dp-damage, body.netauto #dp-next, body.netauto #dp-end,
 body.netauto #duel-panel .lp-box, body.netauto #ap-undo, body.netauto #ap-rewind { display: none !important; }
+/* 観戦：操作するボタンと、チャットの入力欄は出さない（観戦する人は部屋に何も書かない） */
+body.watching #ap-bp, body.watching #ap-ep, body.watching #ap-open, body.watching #ap-tools,
+body.watching #dp-coin, body.watching #dp-dice, body.watching #dp-surrender, body.watching .chat-row { display: none !important; }
+body.watching #dp-turn { color: #9fd3ff; }
 /* 攻撃・無効・ダメージの演出 */
 .fx { position: fixed; z-index: 80; transform: translate(-50%, -50%); pointer-events: none; }
 .fx-hit { font-size: 46px; animation: fx-hit .7s ease-out forwards; }

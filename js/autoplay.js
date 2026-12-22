@@ -58,8 +58,18 @@ function autoState() {
     m: op.m.slice(0, 5).map(c => pub(c, LOC.MZONE)), emz: [pub(op.m[5], LOC.MZONE), pub(op.m[6], LOC.MZONE)],
     s: op.s.slice(0, 5).map(c => pub(c, LOC.SZONE)), f: [pub(op.s[5], LOC.SZONE)], p: [pub(op.s[6], LOC.SZONE), pub(op.s[7], LOC.SZONE)],
   };
-  S.oppText = `${Auto.net ? oppName() : 'CPU'}：LP ${d.lp[1 - me]}　手札${S.opp.hand}枚`;
+  if (d.spectate) hideSecretsForWatcher(S, side);   // 盤面を全部作ってから伏せる
+  S.oppText = `${d.spectate ? watchName(1) : Auto.net ? oppName() : 'CPU'}：LP ${d.lp[1 - me]}　手札${S.opp.hand}枚`;
   return S;
+}
+
+// 観戦：下側のプレイヤー（先攻の人）の、相手から見えないカードを伏せる（id を 0 にして、裏向きで描く）。
+// 観戦する人がチャットなどで片方に手札を教えるズルをできないようにするため。公開した手札（見せたカード）は見せる
+function hideSecretsForWatcher(S, side) {
+  const hide = x => { if (x) { x.id = 0; x.faceUp = false; } };
+  S.hand.forEach((x, i) => { const c = side.hand.filter(Boolean)[i]; if (!(c && c.isPublic)) hide(x); });
+  S.deck.forEach(hide);
+  for (const x of [...S.extra, ...S.ban, ...S.m, ...S.emz, ...S.s, ...S.f, ...S.p]) if (x && !x.faceUp) hide(x);
 }
 
 // 今の入力待ちで、そのカードにできる操作
@@ -314,7 +324,7 @@ function autoPanel() {
   const phase = PHASE_NAME[d.phase] || '';
   let text;
   if (d.ended) text = `対戦終了（${d.ended}）`;
-  else if (!p && d.remoteAsk) text = `${oppName()}が操作しています…`;
+  else if (!p && d.remoteAsk) text = `${d.spectate ? watchName(d.remoteAsk.player) : oppName()}が操作しています…`;
   else if (!p && d.cpuWait) text = '相手（CPU）が操作しています…';
   else if (!p && d.cpuThink) text = '相手（CPU）が考えています…';
   else if (!p && d.drawWait) text = `T${d.turn} ドローフェイズ：画面をタッチしてドロー`;
@@ -324,7 +334,7 @@ function autoPanel() {
   else text = '選択待ち：' + promptTitle(p);
   st.textContent = text;
   st.classList.toggle('waiting', isPrompt(p));
-  $('#ap-lp').textContent = Board.S && Board.S.oppText ? `自分：LP ${d.lp[d.me]}　／　${Board.S.oppText}` : '';
+  $('#ap-lp').textContent = Board.S && Board.S.oppText ? `${d.spectate ? watchName(0) : '自分'}：LP ${d.lp[d.me]}　／　${Board.S.oppText}` : '';
   const bp = $('#ap-bp'), ep = $('#ap-ep');
   if (p && p.type === MSG.SELECT_BATTLECMD) { bp.textContent = 'メインフェイズ2へ'; bp.disabled = !p.to_m2; ep.disabled = !p.to_ep; }
   else { bp.textContent = 'バトルフェイズへ'; bp.disabled = !(p && p.type === MSG.SELECT_IDLECMD && p.to_bp); ep.disabled = !(p && p.type === MSG.SELECT_IDLECMD && p.to_ep); }

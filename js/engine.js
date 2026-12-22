@@ -424,6 +424,8 @@ class AutoDuel {
     this.tools = tools && !net;   // 練習ツール（ドローなどのボタン）を使う。前に保存した盤面（ツールなし）と並びが変わらないよう、新しく始めたときだけ
     // net：対戦（2人がそれぞれ同じエンジンを動かす）。{ me: 自分の番号（0＝先攻）, decks: [[先攻のmain, extra], [後攻のmain, extra]] }
     this.net = net;
+    // 観戦：どちらのプレイヤーの選択も自分では答えず、2人の画面から届く返答（applyRemote）だけで進める
+    this.spectate = !!(net && net.spectate);
     this.firstDraw = firstDraw;   // 先攻1ターン目もドローする（昔のルールなど）
     this.autoTrigger = autoTrigger;   // オンなら、召喚・特殊召喚したカード自身の任意の効果も聞かずに発動する（強制の効果はいつも自動）
     this.main = main; this.extra = extra; this.handIds = handIds || null; this.handSize = handSize;
@@ -639,7 +641,7 @@ class AutoDuel {
       // 先読み用の複製：相手（CPU）の番で一度止まる（ここから候補の手を試す）
       if (this.stopAtCpu && ask.player !== this.me) { this.stopAtCpu = false; this.pending = ask; return; }
       // 対戦：相手が選ぶ番は、相手の画面から返答が届くのを待つ
-      if (this.net && ask.player !== this.me) { this.pending = null; this.remoteAsk = ask; return; }
+      if (this.net && (this.spectate || ask.player !== this.me)) { this.pending = null; this.remoteAsk = ask; return; }
       // 相手の番の入力と、聞くまでもない確認は自動で返す
       // CPU の先読み（noThink の複製）の中では、練習する人の答えも決める：分かっている伏せカードは使ってくるものとして考える
       // CPU が時間をかけて考える選択（妨害の判断・展開の計画など）：押したボタンの反応を先に画面へ出すため、一度止める。
