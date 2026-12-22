@@ -103,9 +103,10 @@ function onFriendInbox(m) {
   if (m.kind === 'invite' && /^[A-Z0-9]{6}$/i.test(m.room || '')) {
     // フレンドでない人からの招待は出さない（いたずら防止）
     if (!isFriend(from)) return;
+    // スマホでも押しやすいよう、画面の真ん中に大きく出す
     showModal({
-      title: '📨 対戦の招待',
-      body: el('p', { text: `${name}さんから対戦に誘われました（部屋 ${m.room}）。` }),
+      title: '📨 対戦の招待', center: true,
+      body: el('p', { class: 'invite-text', text: `${name}さんから対戦に誘われました（部屋 ${m.room}）。` }),
       buttons: [
         { label: '参加する', primary: true, onClick: () => {
           if (Duel.code) { toast('今いる部屋を出てから参加してください'); return; }

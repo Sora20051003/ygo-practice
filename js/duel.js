@@ -197,7 +197,8 @@ class PeerDuelTransport {
 //   <base>/room/<コード>/msg   ：やり取り（{ from, to?, kind, ... }）
 //   <base>/match/<コード>      ：「だれかと対戦」で相手を待っているしるし
 const MQTT_URL = 'https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';
-const MQTT_BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+// hivemq を先に使う。emqx の公開サーバーは、残しておくメッセージ（retained）を届けなくなった（2026年12月に確認。普通のメッセージは届く）
+const MQTT_BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
 const MQTT_BASE = 'ygo-practice-sora20051003/v1';
 class MqttDuelTransport {
   constructor(me) { this.me = me; this.h = null; this.room = null; this.client = null; this.closed = false; }
@@ -227,7 +228,8 @@ class MqttDuelTransport {
     this.client.publish(t, obj == null ? '' : JSON.stringify(obj), { qos: 1, retain: !!retain });
   }
   send(m) { this.pub(this.topic('msg'), Object.assign({}, m, { from: this.me.uid })); }
-  // 部屋があるか（残してあるしるしを読む）。少し待って返事がなければ「ない」
+  // 部屋があるか。残してあるしるしを読み、さらに部屋を作った人に「部屋はありますか？」（ping）を送って、その場でしるしを出し直してもらう。
+  // 残しておくメッセージを届けないサーバーでも分かるようにするため。少し待って返事がなければ「ない」
   peekAlive(code, ms) {
     return new Promise(resolve => {
       const t = this.topic('alive', code);
@@ -239,7 +241,7 @@ class MqttDuelTransport {
       };
       const timer = setTimeout(() => { this.client.removeListener('message', off); resolve(null); }, ms || 2500);
       this.client.on('message', off);
-      this.sub(t).catch(() => {});
+      this.sub(t).then(() => this.pub(this.topic('msg', code), { kind: 'ping', from: this.me.uid })).catch(() => {});
     });
   }
   setAlive() {
@@ -344,6 +346,7 @@ class MqttDuelTransport {
   // 部屋を作った人：参加した人からのメッセージ
   hostRecv(m) {
     const r = this.room;
+    if (m.kind === 'ping') { this.setAlive(); return; }   // 部屋があるかの問い合わせ：しるしを出し直す（問い合わせた人にその場で届く）
     if (m.kind === 'join') {
       if (!m.me || (r.guest && r.guest !== m.me.uid)) { if (m.me) this.send({ kind: 'full', to: m.me.uid }); return; }
       const rejoin = r.guest === m.me.uid;
@@ -402,22 +405,10 @@ class MqttDuelTransport {
     const t = new MqttDuelTransport({ uid: myUid, name: '' });
     await t.connect(undefined, [MQTT_BROKERS[0]]);
     try {
-      const found = [];
-      await new Promise(resolve => {
-        t.client.on('message', (tp, buf) => {
-          const code = tp.split('/').pop();
-          if (!buf.length || !codes.includes(code) || tp.indexOf(MQTT_BASE + '/match/') !== 0) return;
-          try { const v = JSON.parse(buf.toString()); if (v.host !== myUid) found.push(code); } catch { /* 読めないものは無視 */ }
-        });
-        t.client.subscribe(MQTT_BASE + '/match/+', { qos: 1 });
-        setTimeout(resolve, 1500);
-      });
-      // 本当にいるか（部屋があるしるしで）確かめる
-      for (const code of found) {
-        const alive = await t.peekAlive(code, 1500);
-        if (alive && alive.open && alive.host !== myUid) return code;
-      }
-      return null;
+      // 待合の部屋それぞれに「部屋はありますか？」を一度に送り、相手を待っている部屋を探す（残しておくメッセージに頼らない）
+      const alive = await Promise.all(codes.map(code => t.peekAlive(code, 2500)));
+      const i = alive.findIndex(a => a && a.open && a.host !== myUid);
+      return i >= 0 ? codes[i] : null;
     } finally { t.closed = true; if (t.client) t.client.end(true); }
   }
 }

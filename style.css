@@ -705,6 +705,11 @@ details summary { cursor: pointer; margin: 10px 0 4px; font-size: 13px; color: v
   /* 窓（詳細・メニューなど）は画面の下から出す */
   .modal-back { align-items: flex-end; padding: 0; }
   .modal, .modal.wide { width: 100%; max-height: 88vh; border-radius: 16px 16px 0 0; }
+  /* 招待など、すぐ答えてほしい窓は真ん中に出す（下からだと気づきにくく、押しにくい） */
+  .modal-back.center { align-items: center; padding: 16px; }
+  .modal-back.center .modal { border-radius: 16px; }
+  .modal-back.center .modal-foot .btn { flex: 1; min-height: 48px; font-size: 16px; }
+  .modal-back.center .invite-text { font-size: 16px; }
   .modal-body { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .menu { min-width: 220px; }
   .menu-item { padding: 10px 12px; font-size: 15px; }

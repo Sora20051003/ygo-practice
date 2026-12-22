@@ -44,10 +44,10 @@ function toast(msg) {
 
 // モーダル。close関数を返す
 const openModals = new Set();
-function showModal({ title, body, buttons = [], wide = false, onClose }) {
+function showModal({ title, body, buttons = [], wide = false, center = false, onClose }) {   // center：スマホでも画面の真ん中に出す（下からではなく）
   const root = $('#modal-root');
   const box = el('div', { class: 'modal' + (wide ? ' wide' : '') });
-  const back = el('div', { class: 'modal-back' }, box);
+  const back = el('div', { class: 'modal-back' + (center ? ' center' : '') }, box);
   const close = () => {
     if (!openModals.has(close)) return;
     openModals.delete(close);
